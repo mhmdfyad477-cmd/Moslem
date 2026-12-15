@@ -1,0 +1,159 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'mhmdfyad477@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidIdArray(arr, maxLen) {
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 80));
+    }
+
+    function isValidUserProgress(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'stage', 'streak', 'lastActiveDate',
+        'wirdPoints', 'hadithPoints', 'storiesPoints', 'adhkarPoints', 'tasbihPoints', 'totalPoints',
+        'completedWirdIds', 'completedHadithIds', 'completedStoryIds',
+        'tasbihCount', 'tasbihTarget', 'quranBookmarkSurah', 'quranBookmarkAyah',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'stage', 'streak', 'lastActiveDate',
+        'wirdPoints', 'hadithPoints', 'storiesPoints', 'adhkarPoints', 'tasbihPoints', 'totalPoints',
+        'completedWirdIds', 'completedHadithIds', 'completedStoryIds',
+        'tasbihCount', 'tasbihTarget', 'quranBookmarkSurah', 'quranBookmarkAyah',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.uid is string && data.uid == userId && isValidId(data.uid) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+      data.stage is string && data.stage in ['rajab', 'shaban', 'ramadan'] &&
+      data.streak is int && data.streak >= 0 && data.streak <= 10000 &&
+      data.lastActiveDate is string && data.lastActiveDate.size() <= 20 && data.lastActiveDate.matches('^(|\\d{4}-\\d{2}-\\d{2})$') &&
+      data.wirdPoints is int && data.wirdPoints >= 0 && data.wirdPoints <= 1000000 &&
+      data.hadithPoints is int && data.hadithPoints >= 0 && data.hadithPoints <= 1000000 &&
+      data.storiesPoints is int && data.storiesPoints >= 0 && data.storiesPoints <= 1000000 &&
+      data.adhkarPoints is int && data.adhkarPoints >= 0 && data.adhkarPoints <= 1000000 &&
+      data.tasbihPoints is int && data.tasbihPoints >= 0 && data.tasbihPoints <= 1000000 &&
+      data.totalPoints is int && data.totalPoints >= 0 && data.totalPoints <= 5000000 &&
+      data.totalPoints == data.wirdPoints + data.hadithPoints + data.storiesPoints + data.adhkarPoints + data.tasbihPoints &&
+      isValidIdArray(data.completedWirdIds, 60) &&
+      isValidIdArray(data.completedHadithIds, 100) &&
+      isValidIdArray(data.completedStoryIds, 100) &&
+      data.tasbihCount is int && data.tasbihCount >= 0 && data.tasbihCount <= 10000000 &&
+      data.tasbihTarget is int && data.tasbihTarget >= 0 && data.tasbihTarget <= 100000 &&
+      data.quranBookmarkSurah is int && data.quranBookmarkSurah >= 1 && data.quranBookmarkSurah <= 114 &&
+      data.quranBookmarkAyah is int && data.quranBookmarkAyah >= 1 && data.quranBookmarkAyah <= 286 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateContact(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data, adminId) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'note', 'createdAt']) &&
+        data.uid is string && data.uid == adminId && isValidId(data.uid) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 120)) &&
+        data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProgress(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProgress(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'stage', 'streak', 'lastActiveDate',
+              'wirdPoints', 'hadithPoints', 'storiesPoints', 'adhkarPoints', 'tasbihPoints', 'totalPoints',
+              'completedWirdIds', 'completedHadithIds', 'completedStoryIds',
+              'tasbihCount', 'tasbihTarget', 'quranBookmarkSurah', 'quranBookmarkAyah',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(docId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isVerified() &&
+          isValidId(userId) && isValidId(docId) && docId == 'info' &&
+          isOwner(userId) &&
+          isValidUserPrivateContact(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) && isValidId(docId) && docId == 'info' &&
+          isOwner(userId) &&
+          isValidUserPrivateContact(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    match /admins/{adminId} {
+      allow get: if isVerified() && isValidId(adminId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(adminId) && isAdmin() &&
+        isValidAdminUser(incoming(), adminId) &&
+        incoming().createdAt == request.time;
+      allow update: if isVerified() && isValidId(adminId) && isAdmin() &&
+        isValidAdminUser(incoming(), adminId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['note']);
+      allow delete: if isVerified() && isValidId(adminId) && isAdmin() && adminId != request.auth.uid;
+    }
+  }
+}

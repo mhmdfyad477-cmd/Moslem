@@ -1,0 +1,8 @@
+{
+  "name": "مُسلِم",
+  "description": "تطبيق ويب تقدمي (PWA) يعمل بدون إنترنت لتنظيم الورد اليومي عبر مراحل رجب وشعبان ورمضان، مع المصحف الشريف والأذكار والسبحة ومكتبة الأحاديث وقصص الأنبياء.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

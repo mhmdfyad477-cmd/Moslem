@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Tracks a user's spiritual stage, daily streak, separate points for wird, hadith, and stories, and offline-synced progress.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in the admin leaderboard",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "stage": {
+          "type": "string",
+          "description": "Current spiritual season stage",
+          "enum": ["rajab", "shaban", "ramadan"]
+        },
+        "streak": {
+          "type": "number",
+          "description": "Consecutive active days count"
+        },
+        "lastActiveDate": {
+          "type": "string",
+          "description": "ISO local date YYYY-MM-DD of last completed activity",
+          "maxLength": 20,
+          "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$"
+        },
+        "wirdPoints": {
+          "type": "number",
+          "description": "Points earned from daily wird tasks"
+        },
+        "hadithPoints": {
+          "type": "number",
+          "description": "Points earned from reading hadiths and prophetic stories"
+        },
+        "storiesPoints": {
+          "type": "number",
+          "description": "Points earned from reading stories of the prophets"
+        },
+        "adhkarPoints": {
+          "type": "number",
+          "description": "Points earned from completing daily morning and evening adhkar"
+        },
+        "tasbihPoints": {
+          "type": "number",
+          "description": "Points earned from electronic tasbih repetitions"
+        },
+        "totalPoints": {
+          "type": "number",
+          "description": "Sum of wirdPoints, hadithPoints, storiesPoints, adhkarPoints, and tasbihPoints"
+        },
+        "completedWirdIds": {
+          "type": "array",
+          "description": "Bounded list of completed daily wird task IDs for the current day"
+        },
+        "completedHadithIds": {
+          "type": "array",
+          "description": "Bounded list of read hadith/prophetic story IDs"
+        },
+        "completedStoryIds": {
+          "type": "array",
+          "description": "Bounded list of read prophet story IDs"
+        },
+        "tasbihCount": {
+          "type": "number",
+          "description": "Saved electronic tasbih counter"
+        },
+        "tasbihTarget": {
+          "type": "number",
+          "description": "Target count for tasbih cycle"
+        },
+        "quranBookmarkSurah": {
+          "type": "number",
+          "description": "Last read Surah number (1-114)"
+        },
+        "quranBookmarkAyah": {
+          "type": "number",
+          "description": "Last read Ayah number (1-286)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "stage",
+        "streak",
+        "lastActiveDate",
+        "wirdPoints",
+        "hadithPoints",
+        "storiesPoints",
+        "adhkarPoints",
+        "tasbihPoints",
+        "totalPoints",
+        "completedWirdIds",
+        "completedHadithIds",
+        "completedStoryIds",
+        "tasbihCount",
+        "tasbihTarget",
+        "quranBookmarkSurah",
+        "quranBookmarkAyah",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateContact": {
+      "title": "UserPrivateContact",
+      "description": "Isolated PII document storing contact email for pre-Ramadan gift distribution, readable only by owner or admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator record for leaderboard access.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProgress"
+      },
+      "description": "User spiritual progress document. Owner can read/write own document; only verified admins can list all users for the Top 10 leaderboard."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserPrivateContact"
+      },
+      "description": "Isolated private PII contact details for gift coordination, readable only by owner or admin."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Administrator role registry; only existing admins can read or manage."
+    }
+  }
+}

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#1B4332"/>
+  <rect x="28" y="28" width="456" height="456" rx="92" stroke="#C8A24E" stroke-opacity="0.35" stroke-width="4"/>
+  <!-- 8-pointed Islamic geometric frame -->
+  <g transform="translate(256 256)">
+    <rect x="-112" y="-112" width="224" height="224" rx="16" stroke="#C8A24E" stroke-opacity="0.45" stroke-width="5"/>
+    <rect x="-112" y="-112" width="224" height="224" rx="16" transform="rotate(45)" stroke="#C8A24E" stroke-opacity="0.45" stroke-width="5"/>
+  </g>
+  <!-- Crescent -->
+  <path d="M286 154c-56.3 0-102 45.7-102 102s45.7 102 102 102c22.4 0 43.1-7.2 60-19.5-10.3 3.6-21.4 5.5-33 5.5-55.2 0-100-44.8-100-100s44.8-100 100-100c11.6 0 22.7 2 33 5.5-16.9-12.3-37.6-19.5-60-19.5z" fill="#F7F4ED"/>
+  <!-- 8-point star -->
+  <path d="M316 204l9 22 22 9-22 9-9 22-9-22-22-9 22-9 9-22z" fill="#D4AF37"/>
+</svg>

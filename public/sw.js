@@ -1,15 +1,19 @@
-const CACHE_NAME = 'muslim-pwa-v4';
+const CACHE_NAME = 'muslim-pwa-v5';
+const SCOPE_BASE = new URL('./', self.location.href).href;
+
+const scopedUrl = (path) => new URL(path, SCOPE_BASE).href;
+
 const CORE_ASSETS = [
-  '/',
-  '/index.html',
-  '/admin.html',
-  '/manifest.json',
-  '/quran.json',
-  '/icon.svg',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
-  '/pwa-maskable-512x512.png',
-  '/apple-touch-icon.png',
+  scopedUrl('./'),
+  scopedUrl('./index.html'),
+  scopedUrl('./admin.html'),
+  scopedUrl('./manifest.json'),
+  scopedUrl('./quran.json'),
+  scopedUrl('./icon.svg'),
+  scopedUrl('./pwa-192x192.png'),
+  scopedUrl('./pwa-512x512.png'),
+  scopedUrl('./pwa-maskable-512x512.png'),
+  scopedUrl('./apple-touch-icon.png'),
 ];
 
 const BYPASS_HOSTS = [
@@ -39,8 +43,8 @@ function isDevOrInternalRequest(url) {
 function isImmutableStaticAsset(url) {
   const { pathname } = url;
   return (
-    pathname.startsWith('/assets/') ||
-    pathname === '/quran.json' ||
+    pathname.includes('/assets/') ||
+    pathname.endsWith('/quran.json') ||
     pathname.endsWith('.png') ||
     pathname.endsWith('.svg') ||
     pathname.endsWith('.woff2') ||
@@ -109,14 +113,14 @@ self.addEventListener('fetch', (event) => {
           if (cached) return cached;
           if (url.pathname.endsWith('admin.html')) {
             return (
-              (await caches.match('/admin.html')) ||
-              (await caches.match('/index.html')) ||
+              (await caches.match(scopedUrl('./admin.html'))) ||
+              (await caches.match(scopedUrl('./index.html'))) ||
               Response.error()
             );
           }
           return (
-            (await caches.match('/index.html')) ||
-            (await caches.match('/')) ||
+            (await caches.match(scopedUrl('./index.html'))) ||
+            (await caches.match(scopedUrl('./'))) ||
             Response.error()
           );
         })
@@ -148,7 +152,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Other same-origin requests (manifest, sw, html fragments): network-first
+  // Other same-origin requests: network-first
   event.respondWith(
     fetch(request)
       .then((response) => {

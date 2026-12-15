@@ -1,10 +1,10 @@
 {
-  "id": "/",
+  "id": "./",
   "name": "مُسلِم — رفيقك اليومي في رجب وشعبان ورمضان",
   "short_name": "مُسلِم",
   "description": "تطبيق ويب تقدمي يعمل بدون إنترنت للورد اليومي والمصحف الشريف والأذكار والسبحة والأحاديث وقصص الأنبياء.",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "dir": "rtl",
   "lang": "ar",
   "display": "standalone",
@@ -13,19 +13,19 @@
   "background_color": "#F7F4ED",
   "icons": [
     {
-      "src": "/pwa-192x192.png",
+      "src": "./pwa-192x192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa-512x512.png",
+      "src": "./pwa-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa-maskable-512x512.png",
+      "src": "./pwa-maskable-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

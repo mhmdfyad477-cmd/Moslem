@@ -78,7 +78,7 @@ export default function App() {
   // Pre-warm full 114-Surah offline Quran cache in background
   useEffect(() => {
     if (typeof window !== 'undefined' && navigator.onLine) {
-      fetch('/quran.json').catch(() => {
+      fetch('./quran.json').catch(() => {
         // Ignore offline prefetch failures
       });
     }
@@ -188,7 +188,7 @@ export default function App() {
           <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 md:gap-8">
             <div className="flex items-center gap-3 min-w-0 shrink-0">
               <a
-                href="/"
+                href="./"
                 onClick={(e) => {
                   e.preventDefault();
                   setActiveTab('wird');

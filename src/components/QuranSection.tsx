@@ -68,7 +68,7 @@ export const QuranSection: React.FC<QuranSectionProps> = ({
     }
 
     let cancelled = false;
-    fetch('/quran.json')
+    fetch('./quran.json')
       .then((res) => {
         if (!res.ok) throw new Error('Failed to load quran.json');
         return res.json() as Promise<RawQuranSurah[]>;

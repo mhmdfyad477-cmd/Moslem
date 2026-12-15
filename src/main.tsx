@@ -27,7 +27,7 @@ if ('serviceWorker' in navigator) {
     }
 
     navigator.serviceWorker
-      .register('/sw.js', { updateViaCache: 'none' })
+      .register('./sw.js', { updateViaCache: 'none' })
       .catch(() => {
         // Service worker registration fallback if unsupported in sandboxed context
       });

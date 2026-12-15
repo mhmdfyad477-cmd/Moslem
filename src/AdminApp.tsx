@@ -148,7 +148,7 @@ export default function AdminApp() {
         <header className="sticky top-0 z-30 bg-[#f7f4ed]/90 dark:bg-[#0f1714]/90 backdrop-blur-md border-b border-[#e6dfd1] dark:border-[#223029]">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 md:gap-8">
             <a
-              href="/admin.html"
+              href="./admin.html"
               className="text-xl font-bold font-quran text-[#1b4332] dark:text-[#52b788] whitespace-nowrap shrink-0"
             >
               مُسلِم · لوحة الأدمن
@@ -156,7 +156,7 @@ export default function AdminApp() {
 
             <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#556157] dark:text-[#a6b5ac]">
               <a
-                href="/"
+                href="./"
                 className="inline-flex items-center gap-1.5 hover:text-[#1c241e] dark:hover:text-[#ece8df] whitespace-nowrap"
               >
                 <ArrowRight className="w-4 h-4" />
@@ -257,7 +257,7 @@ export default function AdminApp() {
                 الحساب الحالي ({user.email}) لا يملك صلاحية قراءة الترتيب العام للمستخدمين حفاظًا على خصوصية البيانات.
               </p>
               <a
-                href="/"
+                href="./"
                 className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#1b4332] text-white px-6 py-2.5 text-sm font-medium"
               >
                 العودة إلى تطبيق مُسلِم

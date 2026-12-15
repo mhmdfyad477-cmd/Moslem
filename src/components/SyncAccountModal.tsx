@@ -206,7 +206,7 @@ export const SyncAccountModal: React.FC<SyncAccountModalProps> = ({
             {isAdmin ? 'حسابك يملك صلاحيات المشرف' : 'لوحة ترتيب أعلى 10 متسابقين (للمشرف)'}
           </span>
           <a
-            href="/admin.html"
+            href="./admin.html"
             className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#1b4332] dark:text-[#52b788] hover:underline"
           >
             <ShieldCheck className="w-4 h-4" />

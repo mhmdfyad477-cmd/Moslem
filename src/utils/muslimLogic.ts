@@ -412,7 +412,8 @@ export function incrementDhikrProgress(
   }
   const nextCount = current + 1;
   const justCompleted = nextCount >= maxRepeat;
-  const alreadyAwardedToday = base.completedDhikrTodayIds.includes(dhikrId);
+  const completedToday = base.completedDhikrTodayIds ?? [];
+  const alreadyAwardedToday = completedToday.includes(dhikrId);
 
   if (justCompleted && !alreadyAwardedToday) {
     const withActivity = todayKey ? recordDailyActivity(base, todayKey) : base;
@@ -423,7 +424,7 @@ export function incrementDhikrProgress(
         ...withActivity.adhkarProgress,
         [dhikrId]: nextCount,
       },
-      completedDhikrTodayIds: [...withActivity.completedDhikrTodayIds, dhikrId],
+      completedDhikrTodayIds: [...completedToday, dhikrId],
       adhkarPoints: nextAdhkarPoints,
       totalPoints: computeTotalPoints({
         wirdPoints: withActivity.wirdPoints,

@@ -127,11 +127,11 @@ export const AdhkarTasbihSection: React.FC<AdhkarTasbihSectionProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {adhkarItems.map((item) => {
             const key = `${subTab}-${item.id}`;
-            const count = progress.adhkarProgress[key] ?? 0;
+            const count = progress.adhkarProgress?.[key] ?? 0;
             const remaining = Math.max(0, item.repeat - count);
             const isComplete = count >= item.repeat;
             const itemPoints = getDhikrPoints(item.repeat);
-            const awardedToday = progress.completedDhikrTodayIds.includes(key);
+            const awardedToday = (progress.completedDhikrTodayIds || []).includes(key);
 
             return (
               <article

@@ -3,10 +3,27 @@ import {
   createInitialProgress,
   evaluateDailyReset,
   getLocalDateKey,
+  type StageId,
   type UserProgressState,
 } from './muslimLogic';
 
 const STORAGE_KEY = 'muslim_pwa_progress_v1';
+
+function safeInt(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, Math.floor(value))
+    : fallback;
+}
+
+function safeStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
+}
+
+function safeStage(value: unknown, fallback: StageId): StageId {
+  return value === 'rajab' || value === 'shaban' || value === 'ramadan' ? value : fallback;
+}
 
 export function loadLocalProgress(): UserProgressState {
   const todayKey = getLocalDateKey();
@@ -16,22 +33,55 @@ export function loadLocalProgress(): UserProgressState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<UserProgressState>;
+    const parsedRaw = JSON.parse(raw);
+    if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+      return fallback;
+    }
+    const parsed = parsedRaw as Partial<UserProgressState>;
+
+    const adhkarProgress: Record<string, number> = {};
+    if (parsed.adhkarProgress && typeof parsed.adhkarProgress === 'object' && !Array.isArray(parsed.adhkarProgress)) {
+      for (const [k, v] of Object.entries(parsed.adhkarProgress)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+          adhkarProgress[k] = Math.floor(v);
+        }
+      }
+    }
+
     const merged: UserProgressState = {
       ...fallback,
-      ...parsed,
-      adhkarProgress:
-        parsed.adhkarProgress && typeof parsed.adhkarProgress === 'object'
-          ? parsed.adhkarProgress
-          : {},
-      completedWirdIds: Array.isArray(parsed.completedWirdIds) ? parsed.completedWirdIds : [],
-      completedHadithIds: Array.isArray(parsed.completedHadithIds) ? parsed.completedHadithIds : [],
-      completedStoryIds: Array.isArray(parsed.completedStoryIds) ? parsed.completedStoryIds : [],
-      completedDhikrTodayIds: Array.isArray(parsed.completedDhikrTodayIds)
-        ? parsed.completedDhikrTodayIds
-        : [],
-      adhkarPoints: typeof parsed.adhkarPoints === 'number' ? parsed.adhkarPoints : 0,
-      tasbihPoints: typeof parsed.tasbihPoints === 'number' ? parsed.tasbihPoints : 0,
+      uid: typeof parsed.uid === 'string' ? parsed.uid : fallback.uid,
+      displayName:
+        typeof parsed.displayName === 'string' && parsed.displayName.trim()
+          ? parsed.displayName
+          : fallback.displayName,
+      stage: safeStage(parsed.stage, fallback.stage),
+      streak: safeInt(parsed.streak, 0),
+      lastActiveDate: typeof parsed.lastActiveDate === 'string' ? parsed.lastActiveDate : '',
+      lastTaskResetDate:
+        typeof parsed.lastTaskResetDate === 'string' && parsed.lastTaskResetDate
+          ? parsed.lastTaskResetDate
+          : fallback.lastTaskResetDate,
+      wirdPoints: safeInt(parsed.wirdPoints, 0),
+      hadithPoints: safeInt(parsed.hadithPoints, 0),
+      storiesPoints: safeInt(parsed.storiesPoints, 0),
+      adhkarPoints: safeInt(parsed.adhkarPoints, 0),
+      tasbihPoints: safeInt(parsed.tasbihPoints, 0),
+      totalPoints: 0,
+      completedWirdIds: safeStringArray(parsed.completedWirdIds),
+      completedHadithIds: safeStringArray(parsed.completedHadithIds),
+      completedStoryIds: safeStringArray(parsed.completedStoryIds),
+      completedDhikrTodayIds: safeStringArray(parsed.completedDhikrTodayIds),
+      tasbihCount: safeInt(parsed.tasbihCount, 0),
+      tasbihTarget: safeInt(parsed.tasbihTarget, fallback.tasbihTarget),
+      tasbihPhraseId:
+        typeof parsed.tasbihPhraseId === 'string' && parsed.tasbihPhraseId
+          ? parsed.tasbihPhraseId
+          : fallback.tasbihPhraseId,
+      adhkarProgress,
+      quranBookmarkSurah: Math.min(114, safeInt(parsed.quranBookmarkSurah, 1, 1)),
+      quranBookmarkAyah: Math.min(286, safeInt(parsed.quranBookmarkAyah, 1, 1)),
+      theme: parsed.theme === 'dark' ? 'dark' : 'light',
     };
     merged.totalPoints = computeTotalPoints(merged);
     return evaluateDailyReset(merged, todayKey);
@@ -75,7 +125,7 @@ export function mergeRemoteAndLocalProgress(
     ...local,
     uid: remote.uid || local.uid,
     displayName: remote.displayName || local.displayName,
-    stage: remote.stage || local.stage,
+    stage: safeStage(remote.stage, local.stage),
     streak: Math.max(local.streak, remote.streak ?? 0),
     lastActiveDate:
       (remote.lastActiveDate || '') > local.lastActiveDate
@@ -98,7 +148,13 @@ export function mergeRemoteAndLocalProgress(
     completedStoryIds,
     tasbihCount: Math.max(local.tasbihCount, remote.tasbihCount ?? 0),
     tasbihTarget: remote.tasbihTarget ?? local.tasbihTarget,
-    quranBookmarkSurah: local.quranBookmarkSurah !== 1 ? local.quranBookmarkSurah : (remote.quranBookmarkSurah ?? 1),
-    quranBookmarkAyah: local.quranBookmarkAyah !== 1 ? local.quranBookmarkAyah : (remote.quranBookmarkAyah ?? 1),
+    quranBookmarkSurah:
+      local.quranBookmarkSurah !== 1
+        ? local.quranBookmarkSurah
+        : (remote.quranBookmarkSurah ?? 1),
+    quranBookmarkAyah:
+      local.quranBookmarkAyah !== 1
+        ? local.quranBookmarkAyah
+        : (remote.quranBookmarkAyah ?? 1),
   };
 }

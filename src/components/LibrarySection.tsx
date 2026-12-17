@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ArrowRight, BookOpen, CheckCircle2, ScrollText } from 'lucide-react';
 import { LIBRARY_ITEMS, type LibraryItem } from '../data/muslimData';
 import type { UserProgressState } from '../utils/muslimLogic';
@@ -14,6 +14,13 @@ export const LibrarySection: React.FC<LibrarySectionProps> = ({
 }) => {
   const [filter, setFilter] = useState<'hadith' | 'story'>('hadith');
   const [selectedItem, setSelectedItem] = useState<LibraryItem | null>(null);
+  const sectionRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollToLibraryTop = () => {
+    window.setTimeout(() => {
+      sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 30);
+  };
 
   const items = LIBRARY_ITEMS.filter((item) => item.kind === filter);
   const completedIds =
@@ -26,11 +33,15 @@ export const LibrarySection: React.FC<LibrarySectionProps> = ({
         : progress.completedStoryIds.includes(selectedItem.id);
 
     return (
+      <div ref={sectionRef} className="scroll-mt-24">
       <article className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] p-5 sm:p-8 space-y-6">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <button
             type="button"
-            onClick={() => setSelectedItem(null)}
+            onClick={() => {
+              setSelectedItem(null);
+              scrollToLibraryTop();
+            }}
             className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] px-4 py-2 text-sm font-medium text-[#1c241e] dark:text-[#ece8df] hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25]"
           >
             <ArrowRight className="w-4 h-4" />
@@ -87,11 +98,12 @@ export const LibrarySection: React.FC<LibrarySectionProps> = ({
           </button>
         </div>
       </article>
+      </div>
     );
   }
 
   return (
-    <div className="space-y-5">
+    <div ref={sectionRef} className="space-y-5 scroll-mt-24">
       {/* Split Library Tabs */}
       <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#ece6d9] dark:bg-[#16211c] border border-[#e0d8c8] dark:border-[#25352e]">
         <button
@@ -164,7 +176,7 @@ export const LibrarySection: React.FC<LibrarySectionProps> = ({
                   type="button"
                   onClick={() => {
                     setSelectedItem(item);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                    scrollToLibraryTop();
                   }}
                   className="min-h-[44px] flex-1 rounded-xl bg-[#1b4332] text-white dark:bg-[#34a874] dark:text-[#0f1714] px-4 py-2 text-sm font-medium hover:bg-[#143326] transition-colors"
                 >

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'muslim-pwa-v5';
+const CACHE_NAME = 'muslim-pwa-v6';
 const SCOPE_BASE = new URL('./', self.location.href).href;
 
 const scopedUrl = (path) => new URL(path, SCOPE_BASE).href;
@@ -22,6 +22,10 @@ const BYPASS_HOSTS = [
   'securetoken.googleapis.com',
   'accounts.google.com',
   'apis.google.com',
+  'googletagmanager.com',
+  'google-analytics.com',
+  'firebase.googleapis.com',
+  'firebaseinstallations.googleapis.com',
 ];
 
 function isDevOrInternalRequest(url) {

@@ -53,6 +53,14 @@
           "type": "number",
           "description": "Points earned from electronic tasbih repetitions"
         },
+        "rajabShabanPoints": {
+          "type": "number",
+          "description": "Points earned during Rajab and Sha'ban (pre-Ramadan season)"
+        },
+        "ramadanPoints": {
+          "type": "number",
+          "description": "Points earned during Ramadan"
+        },
         "totalPoints": {
           "type": "number",
           "description": "Sum of wirdPoints, hadithPoints, storiesPoints, adhkarPoints, and tasbihPoints"
@@ -107,6 +115,8 @@
         "storiesPoints",
         "adhkarPoints",
         "tasbihPoints",
+        "rajabShabanPoints",
+        "ramadanPoints",
         "totalPoints",
         "completedWirdIds",
         "completedHadithIds",

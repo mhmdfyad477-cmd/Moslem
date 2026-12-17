@@ -1,4 +1,5 @@
 export type StageId = 'rajab' | 'shaban' | 'ramadan';
+export type PointsPeriod = 'rajab_shaban' | 'ramadan' | 'general';
 
 export interface WirdTask {
   id: string;
@@ -20,6 +21,8 @@ export interface UserProgressState {
   storiesPoints: number;
   adhkarPoints: number;
   tasbihPoints: number;
+  rajabShabanPoints: number;
+  ramadanPoints: number;
   totalPoints: number;
   completedWirdIds: string[];
   completedHadithIds: string[];
@@ -44,11 +47,20 @@ export interface LeaderboardEntry {
   storiesPoints: number;
   adhkarPoints: number;
   tasbihPoints: number;
+  rajabShabanPoints: number;
+  ramadanPoints: number;
   totalPoints: number;
   lastActiveDate: string;
 }
 
-export type LeaderboardCategory = 'total' | 'wird' | 'hadith' | 'stories' | 'streak';
+export type LeaderboardCategory =
+  | 'total'
+  | 'rajab_shaban'
+  | 'ramadan'
+  | 'wird'
+  | 'hadith'
+  | 'stories'
+  | 'streak';
 
 export function getLocalDateKey(date: Date = new Date()): string {
   const year = date.getFullYear();
@@ -77,6 +89,8 @@ export function createInitialProgress(todayKey: string = getLocalDateKey()): Use
     storiesPoints: 0,
     adhkarPoints: 0,
     tasbihPoints: 0,
+    rajabShabanPoints: 0,
+    ramadanPoints: 0,
     totalPoints: 0,
     completedWirdIds: [],
     completedHadithIds: [],
@@ -105,6 +119,53 @@ export function computeTotalPoints(
     Math.max(0, state.adhkarPoints ?? 0) +
     Math.max(0, state.tasbihPoints ?? 0)
   );
+}
+
+export function clampSeasonalPoints(
+  rajabShabanPoints: number,
+  ramadanPoints: number,
+  totalPoints: number
+): { rajabShabanPoints: number; ramadanPoints: number } {
+  const safeTotal = Math.max(0, Math.floor(Number.isFinite(totalPoints) ? totalPoints : 0));
+  const rs = Math.min(
+    safeTotal,
+    Math.max(0, Math.floor(Number.isFinite(rajabShabanPoints) ? rajabShabanPoints : 0))
+  );
+  const rm = Math.min(
+    safeTotal - rs,
+    Math.max(0, Math.floor(Number.isFinite(ramadanPoints) ? ramadanPoints : 0))
+  );
+  return { rajabShabanPoints: rs, ramadanPoints: rm };
+}
+
+export function getStagePointsPeriod(stage: StageId): PointsPeriod {
+  return stage === 'ramadan' ? 'ramadan' : 'rajab_shaban';
+}
+
+export function getPointsPeriod(
+  stage: StageId,
+  hijriMonth: number,
+  isAdmin = false
+): PointsPeriod {
+  if (isAdmin) {
+    return getStagePointsPeriod(stage);
+  }
+  if (hijriMonth === 9) return 'ramadan';
+  if (hijriMonth === 7 || hijriMonth === 8) return 'rajab_shaban';
+  return 'general';
+}
+
+function applySeasonalDelta(
+  state: Pick<UserProgressState, 'rajabShabanPoints' | 'ramadanPoints'>,
+  period: PointsPeriod,
+  delta: number,
+  nextTotal: number
+): { rajabShabanPoints: number; ramadanPoints: number } {
+  const rs = Math.max(0, state.rajabShabanPoints ?? 0);
+  const rm = Math.max(0, state.ramadanPoints ?? 0);
+  const nextRs = period === 'rajab_shaban' ? Math.max(0, rs + delta) : rs;
+  const nextRm = period === 'ramadan' ? Math.max(0, rm + delta) : rm;
+  return clampSeasonalPoints(nextRs, nextRm, nextTotal);
 }
 
 export function getDhikrPoints(repeat: number): number {
@@ -176,44 +237,66 @@ export function toArabicDigits(value: number | string): string {
   return String(value).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
 }
 
-export function getHijriDateInfo(date: Date = new Date()): HijriDateInfo {
-  let day = 1;
-  let month = 7;
-  let year = 1448;
+let cachedHijriPartsFormatters: Intl.DateTimeFormat[] | null = null;
+let cachedHijriWeekdayFormatter: Intl.DateTimeFormat | null | undefined = undefined;
 
-  for (const calendar of ['islamic-umalqura', 'islamic']) {
-    try {
-      const parts = new Intl.DateTimeFormat(`en-u-ca-${calendar}`, {
-        day: 'numeric',
-        month: 'numeric',
-        year: 'numeric',
-      }).formatToParts(date);
-
-      const d = Number(parts.find((p) => p.type === 'day')?.value);
-      const m = Number(parts.find((p) => p.type === 'month')?.value);
-      const y = Number(parts.find((p) => p.type === 'year')?.value);
-
-      if (Number.isFinite(d) && Number.isFinite(m) && Number.isFinite(y) && m >= 1 && m <= 12) {
-        day = d;
-        month = m;
-        year = y;
-        break;
+function getHijriNumericParts(date: Date): { day: number; month: number; year: number } {
+  if (!cachedHijriPartsFormatters) {
+    cachedHijriPartsFormatters = [];
+    for (const calendar of ['islamic-umalqura', 'islamic']) {
+      try {
+        cachedHijriPartsFormatters.push(
+          new Intl.DateTimeFormat(`en-u-ca-${calendar}`, {
+            day: 'numeric',
+            month: 'numeric',
+            year: 'numeric',
+          })
+        );
+      } catch {
+        // Ignore unsupported calendar identifier
       }
-    } catch {
-      // Try next calendar identifier
     }
   }
 
+  for (const formatter of cachedHijriPartsFormatters) {
+    try {
+      const parts = formatter.formatToParts(date);
+      const d = Number(parts.find((p) => p.type === 'day')?.value);
+      const m = Number(parts.find((p) => p.type === 'month')?.value);
+      const y = Number(parts.find((p) => p.type === 'year')?.value);
+      if (Number.isFinite(d) && Number.isFinite(m) && Number.isFinite(y) && m >= 1 && m <= 12) {
+        return { day: d, month: m, year: y };
+      }
+    } catch {
+      // Try next formatter
+    }
+  }
+
+  return { day: 1, month: 7, year: 1448 };
+}
+
+export function getHijriDateInfo(date: Date = new Date()): HijriDateInfo {
+  const { day, month, year } = getHijriNumericParts(date);
   const monthName = HIJRI_MONTH_NAMES[month - 1] ?? 'رجب';
   const formattedShort = `${toArabicDigits(day)} ${monthName} ${toArabicDigits(year)} هـ`;
 
+  if (cachedHijriWeekdayFormatter === undefined) {
+    try {
+      cachedHijriWeekdayFormatter = new Intl.DateTimeFormat('ar-SA-u-ca-islamic-umalqura', {
+        weekday: 'long',
+      });
+    } catch {
+      cachedHijriWeekdayFormatter = null;
+    }
+  }
+
   let weekday = '';
-  try {
-    weekday = new Intl.DateTimeFormat('ar-SA-u-ca-islamic-umalqura', {
-      weekday: 'long',
-    }).format(date);
-  } catch {
-    weekday = '';
+  if (cachedHijriWeekdayFormatter) {
+    try {
+      weekday = cachedHijriWeekdayFormatter.format(date);
+    } catch {
+      weekday = '';
+    }
   }
 
   const formattedFull = weekday ? `${weekday}، ${formattedShort}` : formattedShort;
@@ -228,8 +311,19 @@ export function getHijriDateInfo(date: Date = new Date()): HijriDateInfo {
   };
 }
 
-export function isStageUnlocked(stage: StageId, hijriMonth: number): boolean {
-  if (hijriMonth < 7 || hijriMonth > 9) {
+export function isPostRamadanPeriod(hijriMonth: number): boolean {
+  return hijriMonth < 7 || hijriMonth > 9;
+}
+
+export function isStageUnlocked(
+  stage: StageId,
+  hijriMonth: number,
+  isAdmin = false
+): boolean {
+  if (isAdmin) {
+    return true;
+  }
+  if (isPostRamadanPeriod(hijriMonth)) {
     return false;
   }
   return hijriMonth >= STAGE_HIJRI_MONTH[stage];
@@ -241,8 +335,12 @@ export function getDefaultStageForHijriMonth(hijriMonth: number): StageId {
   return 'rajab';
 }
 
-export function getEffectiveStage(requestedStage: StageId, hijriMonth: number): StageId {
-  if (isStageUnlocked(requestedStage, hijriMonth)) {
+export function getEffectiveStage(
+  requestedStage: StageId,
+  hijriMonth: number,
+  isAdmin = false
+): StageId {
+  if (isAdmin || isStageUnlocked(requestedStage, hijriMonth)) {
     return requestedStage;
   }
   return getDefaultStageForHijriMonth(hijriMonth);
@@ -260,12 +358,114 @@ export function getDaysUntilHijriMonth(
   return Math.max(1, Math.round(monthsDiff * 29.5 - (currentHijri.day - 1)));
 }
 
+export function findNextHijriMonthStart(fromDate: Date, targetMonth: number): Date {
+  const probe = new Date(
+    fromDate.getFullYear(),
+    fromDate.getMonth(),
+    fromDate.getDate() + 1,
+    12,
+    0,
+    0,
+    0
+  );
+  for (let i = 0; i < 380; i++) {
+    const info = getHijriNumericParts(probe);
+    if (info.month === targetMonth && info.day === 1) {
+      return new Date(probe.getFullYear(), probe.getMonth(), probe.getDate(), 0, 0, 0, 0);
+    }
+    probe.setDate(probe.getDate() + 1);
+  }
+  const fallbackDays = getDaysUntilHijriMonth(getHijriNumericParts(fromDate), targetMonth);
+  return new Date(
+    fromDate.getFullYear(),
+    fromDate.getMonth(),
+    fromDate.getDate() + Math.max(1, fallbackDays),
+    0,
+    0,
+    0,
+    0
+  );
+}
+
+export interface SeasonCountdownTarget {
+  label: string;
+  secondaryLabel: string;
+  targetMonth: number;
+  targetDate: Date;
+}
+
+export interface CountdownParts {
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  totalMs: number;
+}
+
+export function getSeasonCountdownTarget(now: Date = new Date()): SeasonCountdownTarget {
+  const current = getHijriNumericParts(now);
+  const msPerDay = 86_400_000;
+
+  if (current.month === 7) {
+    const targetDate = findNextHijriMonthStart(now, 8);
+    const ramadanStart = findNextHijriMonthStart(now, 9);
+    const ramadanDays = Math.max(1, Math.ceil((ramadanStart.getTime() - now.getTime()) / msPerDay));
+    return {
+      label: 'المتبقي على بداية شهر شعبان',
+      secondaryLabel: `ويتبقى نحو ${toArabicDigits(ramadanDays)} يومًا على رمضان`,
+      targetMonth: 8,
+      targetDate,
+    };
+  }
+
+  if (current.month === 8) {
+    const targetDate = findNextHijriMonthStart(now, 9);
+    return {
+      label: 'المتبقي على شهر رمضان المبارك',
+      secondaryLabel: 'مرحلة السقيا — استعد لموسم الحصاد',
+      targetMonth: 9,
+      targetDate,
+    };
+  }
+
+  if (current.month === 9) {
+    const targetDate = findNextHijriMonthStart(now, 10);
+    return {
+      label: 'المتبقي على نهاية شهر رمضان',
+      secondaryLabel: 'اغتنم الأيام والليالي المباركة بالذكر والقرآن',
+      targetMonth: 10,
+      targetDate,
+    };
+  }
+
+  const targetDate = findNextHijriMonthStart(now, 7);
+  const ramadanStart = findNextHijriMonthStart(now, 9);
+  const ramadanDays = Math.max(1, Math.ceil((ramadanStart.getTime() - now.getTime()) / msPerDay));
+  return {
+    label: 'المتبقي على موسم رجب القادم',
+    secondaryLabel: `ورمضان القادم بعد نحو ${toArabicDigits(ramadanDays)} يومًا`,
+    targetMonth: 7,
+    targetDate,
+  };
+}
+
+export function getCountdownParts(now: Date, targetDate: Date): CountdownParts {
+  const totalMs = Math.max(0, targetDate.getTime() - now.getTime());
+  const totalSeconds = Math.floor(totalMs / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return { days, hours, minutes, seconds, totalMs };
+}
+
 export function setStage(
   state: UserProgressState,
   stage: StageId,
-  hijriMonth?: number
+  hijriMonth?: number,
+  isAdmin = false
 ): UserProgressState {
-  if (typeof hijriMonth === 'number' && !isStageUnlocked(stage, hijriMonth)) {
+  if (typeof hijriMonth === 'number' && !isStageUnlocked(stage, hijriMonth, isAdmin)) {
     return state;
   }
   return {
@@ -278,41 +478,47 @@ export function toggleWirdTask(
   state: UserProgressState,
   taskId: string,
   points: number,
-  todayKey: string
+  todayKey: string,
+  period: PointsPeriod = taskId.startsWith('ramadan-') ? 'ramadan' : 'rajab_shaban'
 ): UserProgressState {
   const base = evaluateDailyReset(state, todayKey);
   const exists = base.completedWirdIds.includes(taskId);
 
   if (exists) {
     const nextWirdPoints = Math.max(0, base.wirdPoints - points);
-    const nextState: UserProgressState = {
+    const nextTotal = computeTotalPoints({
+      wirdPoints: nextWirdPoints,
+      hadithPoints: base.hadithPoints,
+      storiesPoints: base.storiesPoints,
+      adhkarPoints: base.adhkarPoints,
+      tasbihPoints: base.tasbihPoints,
+    });
+    const seasonal = applySeasonalDelta(base, period, -points, nextTotal);
+    return {
       ...base,
+      ...seasonal,
       completedWirdIds: base.completedWirdIds.filter((id) => id !== taskId),
       wirdPoints: nextWirdPoints,
-      totalPoints: computeTotalPoints({
-        wirdPoints: nextWirdPoints,
-        hadithPoints: base.hadithPoints,
-        storiesPoints: base.storiesPoints,
-        adhkarPoints: base.adhkarPoints,
-        tasbihPoints: base.tasbihPoints,
-      }),
+      totalPoints: nextTotal,
     };
-    return nextState;
   }
 
   const withActivity = recordDailyActivity(base, todayKey);
   const nextWirdPoints = withActivity.wirdPoints + points;
+  const nextTotal = computeTotalPoints({
+    wirdPoints: nextWirdPoints,
+    hadithPoints: withActivity.hadithPoints,
+    storiesPoints: withActivity.storiesPoints,
+    adhkarPoints: withActivity.adhkarPoints,
+    tasbihPoints: withActivity.tasbihPoints,
+  });
+  const seasonal = applySeasonalDelta(withActivity, period, points, nextTotal);
   return {
     ...withActivity,
+    ...seasonal,
     completedWirdIds: [...withActivity.completedWirdIds, taskId],
     wirdPoints: nextWirdPoints,
-    totalPoints: computeTotalPoints({
-      wirdPoints: nextWirdPoints,
-      hadithPoints: withActivity.hadithPoints,
-      storiesPoints: withActivity.storiesPoints,
-      adhkarPoints: withActivity.adhkarPoints,
-      tasbihPoints: withActivity.tasbihPoints,
-    }),
+    totalPoints: nextTotal,
   };
 }
 
@@ -321,7 +527,8 @@ export function markLibraryRead(
   kind: 'hadith' | 'story',
   itemId: string,
   points: number,
-  todayKey: string
+  todayKey: string,
+  period: PointsPeriod = getStagePointsPeriod(state.stage)
 ): UserProgressState {
   const base = evaluateDailyReset(state, todayKey);
 
@@ -331,17 +538,20 @@ export function markLibraryRead(
     }
     const withActivity = recordDailyActivity(base, todayKey);
     const nextHadithPoints = withActivity.hadithPoints + points;
+    const nextTotal = computeTotalPoints({
+      wirdPoints: withActivity.wirdPoints,
+      hadithPoints: nextHadithPoints,
+      storiesPoints: withActivity.storiesPoints,
+      adhkarPoints: withActivity.adhkarPoints,
+      tasbihPoints: withActivity.tasbihPoints,
+    });
+    const seasonal = applySeasonalDelta(withActivity, period, points, nextTotal);
     return {
       ...withActivity,
+      ...seasonal,
       completedHadithIds: [...withActivity.completedHadithIds, itemId],
       hadithPoints: nextHadithPoints,
-      totalPoints: computeTotalPoints({
-        wirdPoints: withActivity.wirdPoints,
-        hadithPoints: nextHadithPoints,
-        storiesPoints: withActivity.storiesPoints,
-        adhkarPoints: withActivity.adhkarPoints,
-        tasbihPoints: withActivity.tasbihPoints,
-      }),
+      totalPoints: nextTotal,
     };
   }
 
@@ -350,37 +560,44 @@ export function markLibraryRead(
   }
   const withActivity = recordDailyActivity(base, todayKey);
   const nextStoriesPoints = withActivity.storiesPoints + points;
+  const nextTotal = computeTotalPoints({
+    wirdPoints: withActivity.wirdPoints,
+    hadithPoints: withActivity.hadithPoints,
+    storiesPoints: nextStoriesPoints,
+    adhkarPoints: withActivity.adhkarPoints,
+    tasbihPoints: withActivity.tasbihPoints,
+  });
+  const seasonal = applySeasonalDelta(withActivity, period, points, nextTotal);
   return {
     ...withActivity,
+    ...seasonal,
     completedStoryIds: [...withActivity.completedStoryIds, itemId],
     storiesPoints: nextStoriesPoints,
-    totalPoints: computeTotalPoints({
-      wirdPoints: withActivity.wirdPoints,
-      hadithPoints: withActivity.hadithPoints,
-      storiesPoints: nextStoriesPoints,
-      adhkarPoints: withActivity.adhkarPoints,
-      tasbihPoints: withActivity.tasbihPoints,
-    }),
+    totalPoints: nextTotal,
   };
 }
 
 export function incrementTasbih(
   state: UserProgressState,
-  todayKey?: string
+  todayKey?: string,
+  period: PointsPeriod = getStagePointsPeriod(state.stage)
 ): UserProgressState {
   const base = todayKey ? recordDailyActivity(evaluateDailyReset(state, todayKey), todayKey) : state;
   const nextTasbihPoints = base.tasbihPoints + 1;
+  const nextTotal = computeTotalPoints({
+    wirdPoints: base.wirdPoints,
+    hadithPoints: base.hadithPoints,
+    storiesPoints: base.storiesPoints,
+    adhkarPoints: base.adhkarPoints,
+    tasbihPoints: nextTasbihPoints,
+  });
+  const seasonal = applySeasonalDelta(base, period, 1, nextTotal);
   return {
     ...base,
+    ...seasonal,
     tasbihCount: base.tasbihCount + 1,
     tasbihPoints: nextTasbihPoints,
-    totalPoints: computeTotalPoints({
-      wirdPoints: base.wirdPoints,
-      hadithPoints: base.hadithPoints,
-      storiesPoints: base.storiesPoints,
-      adhkarPoints: base.adhkarPoints,
-      tasbihPoints: nextTasbihPoints,
-    }),
+    totalPoints: nextTotal,
   };
 }
 
@@ -403,7 +620,8 @@ export function incrementDhikrProgress(
   dhikrId: string,
   maxRepeat: number,
   points: number = getDhikrPoints(maxRepeat),
-  todayKey?: string
+  todayKey?: string,
+  period: PointsPeriod = getStagePointsPeriod(state.stage)
 ): UserProgressState {
   const base = todayKey ? evaluateDailyReset(state, todayKey) : state;
   const current = base.adhkarProgress[dhikrId] ?? 0;
@@ -417,22 +635,26 @@ export function incrementDhikrProgress(
 
   if (justCompleted && !alreadyAwardedToday) {
     const withActivity = todayKey ? recordDailyActivity(base, todayKey) : base;
-    const nextAdhkarPoints = withActivity.adhkarPoints + Math.max(0, points);
+    const award = Math.max(0, points);
+    const nextAdhkarPoints = withActivity.adhkarPoints + award;
+    const nextTotal = computeTotalPoints({
+      wirdPoints: withActivity.wirdPoints,
+      hadithPoints: withActivity.hadithPoints,
+      storiesPoints: withActivity.storiesPoints,
+      adhkarPoints: nextAdhkarPoints,
+      tasbihPoints: withActivity.tasbihPoints,
+    });
+    const seasonal = applySeasonalDelta(withActivity, period, award, nextTotal);
     return {
       ...withActivity,
+      ...seasonal,
       adhkarProgress: {
         ...withActivity.adhkarProgress,
         [dhikrId]: nextCount,
       },
       completedDhikrTodayIds: [...completedToday, dhikrId],
       adhkarPoints: nextAdhkarPoints,
-      totalPoints: computeTotalPoints({
-        wirdPoints: withActivity.wirdPoints,
-        hadithPoints: withActivity.hadithPoints,
-        storiesPoints: withActivity.storiesPoints,
-        adhkarPoints: nextAdhkarPoints,
-        tasbihPoints: withActivity.tasbihPoints,
-      }),
+      totalPoints: nextTotal,
     };
   }
 
@@ -488,6 +710,10 @@ export function sortTopTenByCategory(
 ): LeaderboardEntry[] {
   const getMetric = (entry: LeaderboardEntry): number => {
     switch (category) {
+      case 'rajab_shaban':
+        return entry.rajabShabanPoints ?? 0;
+      case 'ramadan':
+        return entry.ramadanPoints ?? 0;
       case 'wird':
         return entry.wirdPoints;
       case 'hadith':

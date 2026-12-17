@@ -138,13 +138,25 @@ export const QuranSection: React.FC<QuranSectionProps> = ({
     }
   };
 
-  // Keyboard page flipping when not typing in an input
+  // Keyboard page flipping only when the Mushaf page is visible and user is not typing
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
         return;
       }
+      const container = pageContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const isVisible = rect.top < window.innerHeight * 0.85 && rect.bottom > window.innerHeight * 0.2;
+      if (!isVisible) return;
+
       if (e.key === 'ArrowLeft') {
         goToPage(currentPageNum + 1);
       } else if (e.key === 'ArrowRight') {

@@ -1,7 +1,9 @@
 import {
+  clampSeasonalPoints,
   computeTotalPoints,
   createInitialProgress,
   evaluateDailyReset,
+  getHijriDateInfo,
   getLocalDateKey,
   type StageId,
   type UserProgressState,
@@ -40,7 +42,11 @@ export function loadLocalProgress(): UserProgressState {
     const parsed = parsedRaw as Partial<UserProgressState>;
 
     const adhkarProgress: Record<string, number> = {};
-    if (parsed.adhkarProgress && typeof parsed.adhkarProgress === 'object' && !Array.isArray(parsed.adhkarProgress)) {
+    if (
+      parsed.adhkarProgress &&
+      typeof parsed.adhkarProgress === 'object' &&
+      !Array.isArray(parsed.adhkarProgress)
+    ) {
       for (const [k, v] of Object.entries(parsed.adhkarProgress)) {
         if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
           adhkarProgress[k] = Math.floor(v);
@@ -67,6 +73,8 @@ export function loadLocalProgress(): UserProgressState {
       storiesPoints: safeInt(parsed.storiesPoints, 0),
       adhkarPoints: safeInt(parsed.adhkarPoints, 0),
       tasbihPoints: safeInt(parsed.tasbihPoints, 0),
+      rajabShabanPoints: 0,
+      ramadanPoints: 0,
       totalPoints: 0,
       completedWirdIds: safeStringArray(parsed.completedWirdIds),
       completedHadithIds: safeStringArray(parsed.completedHadithIds),
@@ -83,7 +91,27 @@ export function loadLocalProgress(): UserProgressState {
       quranBookmarkAyah: Math.min(286, safeInt(parsed.quranBookmarkAyah, 1, 1)),
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
     };
+
     merged.totalPoints = computeTotalPoints(merged);
+
+    // Migrate legacy saves that predate separate seasonal point buckets
+    const isLegacySave =
+      parsed.rajabShabanPoints === undefined && parsed.ramadanPoints === undefined;
+    const currentHijriMonth = getHijriDateInfo().month;
+    const rawRajabShaban = isLegacySave
+      ? currentHijriMonth === 9
+        ? 0
+        : merged.totalPoints
+      : safeInt(parsed.rajabShabanPoints, 0);
+    const rawRamadan = isLegacySave
+      ? currentHijriMonth === 9
+        ? merged.totalPoints
+        : 0
+      : safeInt(parsed.ramadanPoints, 0);
+    const seasonal = clampSeasonalPoints(rawRajabShaban, rawRamadan, merged.totalPoints);
+    merged.rajabShabanPoints = seasonal.rajabShabanPoints;
+    merged.ramadanPoints = seasonal.ramadanPoints;
+
     return evaluateDailyReset(merged, todayKey);
   } catch {
     return fallback;
@@ -120,11 +148,27 @@ export function mergeRemoteAndLocalProgress(
   const storiesPoints = Math.max(local.storiesPoints, remote.storiesPoints ?? 0);
   const adhkarPoints = Math.max(local.adhkarPoints, remote.adhkarPoints ?? 0);
   const tasbihPoints = Math.max(local.tasbihPoints, remote.tasbihPoints ?? 0);
+  const totalPoints = computeTotalPoints({
+    wirdPoints,
+    hadithPoints,
+    storiesPoints,
+    adhkarPoints,
+    tasbihPoints,
+  });
+
+  const seasonal = clampSeasonalPoints(
+    Math.max(local.rajabShabanPoints ?? 0, remote.rajabShabanPoints ?? 0),
+    Math.max(local.ramadanPoints ?? 0, remote.ramadanPoints ?? 0),
+    totalPoints
+  );
 
   return {
     ...local,
     uid: remote.uid || local.uid,
-    displayName: remote.displayName || local.displayName,
+    displayName:
+      remote.displayName && remote.displayName !== 'مستخدم مُسلِم'
+        ? remote.displayName
+        : local.displayName || remote.displayName || 'مستخدم مُسلِم',
     stage: safeStage(remote.stage, local.stage),
     streak: Math.max(local.streak, remote.streak ?? 0),
     lastActiveDate:
@@ -136,13 +180,9 @@ export function mergeRemoteAndLocalProgress(
     storiesPoints,
     adhkarPoints,
     tasbihPoints,
-    totalPoints: computeTotalPoints({
-      wirdPoints,
-      hadithPoints,
-      storiesPoints,
-      adhkarPoints,
-      tasbihPoints,
-    }),
+    rajabShabanPoints: seasonal.rajabShabanPoints,
+    ramadanPoints: seasonal.ramadanPoints,
+    totalPoints,
     completedWirdIds,
     completedHadithIds,
     completedStoryIds,

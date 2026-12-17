@@ -1,10 +1,16 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { getAnalytics, isSupported, type Analytics } from 'firebase/analytics';
+import {
+  getAuth,
+  signInAnonymously,
+  signInWithEmailAndPassword,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   doc,
   getDoc,
-  getDocFromServer,
   getDocs,
   getFirestore,
   limit,
@@ -14,8 +20,8 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
 import {
+  clampSeasonalPoints,
   computeTotalPoints,
   type LeaderboardCategory,
   type LeaderboardEntry,
@@ -23,13 +29,43 @@ import {
   type UserProgressState,
 } from './utils/muslimLogic';
 
+const firebaseConfig = {
+  apiKey: 'AIzaSyB9PbCSQxUQAJXWEwGtcsh1QFLpNDHBg6E',
+  authDomain: 'moslem-64806.firebaseapp.com',
+  projectId: 'moslem-64806',
+  storageBucket: 'moslem-64806.firebasestorage.app',
+  messagingSenderId: '1063869399307',
+  appId: '1:1063869399307:web:2b62491ad30e162b13e20e',
+  measurementId: 'G-5SPBQY75WQ',
+};
+
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app);
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'mhmdfyad477@gmail.com';
+export let analytics: Analytics | null = null;
+export const analyticsPromise: Promise<Analytics | null> =
+  typeof window !== 'undefined'
+    ? isSupported()
+        .then((supported) => {
+          if (supported) {
+            analytics = getAnalytics(app);
+            return analytics;
+          }
+          return null;
+        })
+        .catch(() => null)
+    : Promise.resolve(null);
+
+/**
+ * لتخصيص إيميل الأدمن بسهولة:
+ * - عيّن متغير البيئة VITE_ADMIN_EMAIL (يمكن الفصل بين أكثر من بريد بفاصلة)،
+ * - أو استبدل القيمة الفارغة أدناه ببريد الأدمن مباشرة (مثل 'admin@example.com').
+ * عند تركه فارغًا، يُعامل أي حساب مسجّل عبر البريد وكلمة المرور كحساب أدمن في الواجهة،
+ * بينما تبقى قواعد firestore.rules هي الحماية الفعلية على الخادم.
+ */
+export const ADMIN_EMAIL = String(import.meta.env.VITE_ADMIN_EMAIL ?? '').trim().toLowerCase();
 
 export enum OperationType {
   CREATE = 'create',
@@ -47,9 +83,7 @@ export interface FirestoreErrorInfo {
   authInfo: {
     userId?: string | null;
     email?: string | null;
-    emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
-    tenantId?: string | null;
     providerInfo?: {
       providerId?: string | null;
       email?: string | null;
@@ -67,9 +101,7 @@ export function handleFirestoreError(
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
       providerInfo:
         auth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
@@ -79,31 +111,70 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testConnection(): Promise<void> {
-  if (typeof window === 'undefined' || !navigator.onLine) return;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
+export async function signInAsAnonymous() {
+  return signInAnonymously(auth);
 }
 
-if (typeof window !== 'undefined') {
-  void testConnection();
-}
-
-export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+export async function signInAdminWithEmail(email: string, password: string) {
+  return signInWithEmailAndPassword(auth, email.trim(), password);
 }
 
 export async function logOut() {
   return signOut(auth);
+}
+
+export function formatFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  switch (code) {
+    case 'auth/invalid-email':
+      return 'صيغة البريد الإلكتروني غير صحيحة.';
+    case 'auth/missing-password':
+      return 'يرجى إدخال كلمة المرور.';
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+      return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+    case 'auth/user-disabled':
+      return 'تم تعطيل هذا الحساب في إعدادات Firebase.';
+    case 'auth/too-many-requests':
+      return 'تم تجاوز عدد المحاولات المسموح به. انتظر قليلًا ثم حاول مجددًا.';
+    case 'auth/operation-not-allowed':
+    case 'auth/admin-restricted-operation':
+      return 'طريقة تسجيل الدخول غير مفعّلة بعد في لوحة Firebase Authentication.';
+    case 'auth/network-request-failed':
+      return 'تعذر الاتصال بالشبكة. تحقق من الإنترنت وحاول مجددًا.';
+    default:
+      return 'تعذر إتمام عملية تسجيل الدخول. حاول مرة أخرى.';
+  }
+}
+
+export function isPasswordAuthUser(user: User | null): boolean {
+  if (!user || user.isAnonymous) return false;
+  return user.providerData.some((provider) => provider.providerId === 'password');
+}
+
+export async function checkIsAdminUser(user: User | null): Promise<boolean> {
+  if (!user || !isPasswordAuthUser(user)) return false;
+  if (!ADMIN_EMAIL) return true;
+
+  const allowedEmails = ADMIN_EMAIL.split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  const currentEmail = (user.email ?? '').trim().toLowerCase();
+  if (currentEmail && allowedEmails.includes(currentEmail)) return true;
+
+  try {
+    const snap = await getDoc(doc(db, 'admins', user.uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
 }
 
 function clampStringArray(items: string[], maxLen: number): string[] {
@@ -114,7 +185,13 @@ function clampStringArray(items: string[], maxLen: number): string[] {
 }
 
 function buildSanitizedPayload(user: User, state: UserProgressState) {
-  const displayName = (user.displayName || state.displayName || 'مستخدم مُسلِم').trim().slice(0, 80) || 'مستخدم مُسلِم';
+  const customName = (state.displayName || '').trim();
+  const resolvedName =
+    customName && customName !== 'مستخدم مُسلِم'
+      ? customName
+      : (user.displayName || customName || 'مستخدم مُسلِم').trim();
+  const displayName = resolvedName.slice(0, 80) || 'مستخدم مُسلِم';
+
   const wirdPoints = Math.min(1000000, Math.max(0, Math.floor(state.wirdPoints)));
   const hadithPoints = Math.min(1000000, Math.max(0, Math.floor(state.hadithPoints)));
   const storiesPoints = Math.min(1000000, Math.max(0, Math.floor(state.storiesPoints)));
@@ -127,6 +204,11 @@ function buildSanitizedPayload(user: User, state: UserProgressState) {
     adhkarPoints,
     tasbihPoints,
   });
+  const seasonal = clampSeasonalPoints(
+    state.rajabShabanPoints ?? 0,
+    state.ramadanPoints ?? 0,
+    totalPoints
+  );
   const stage: StageId =
     state.stage === 'shaban' || state.stage === 'ramadan' ? state.stage : 'rajab';
 
@@ -140,6 +222,8 @@ function buildSanitizedPayload(user: User, state: UserProgressState) {
     storiesPoints,
     adhkarPoints,
     tasbihPoints,
+    rajabShabanPoints: seasonal.rajabShabanPoints,
+    ramadanPoints: seasonal.ramadanPoints,
     totalPoints,
     completedWirdIds: clampStringArray(state.completedWirdIds, 60),
     completedHadithIds: clampStringArray(state.completedHadithIds, 100),
@@ -155,7 +239,7 @@ export async function syncUserProgressToFirestore(
   user: User,
   state: UserProgressState
 ): Promise<void> {
-  if (!user.uid || !user.emailVerified) return;
+  if (!user.uid) return;
 
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
@@ -187,7 +271,7 @@ export async function syncUserProgressToFirestore(
     handleFirestoreError(error, existsSnap ? OperationType.UPDATE : OperationType.CREATE, userPath);
   }
 
-  // Store email in isolated PII subcollection (/users/{uid}/private/info)
+  // Store email in isolated PII subcollection (/users/{uid}/private/info) when present
   if (user.email && user.email.length >= 3 && user.email.length <= 120) {
     const privatePath = `users/${user.uid}/private/info`;
     const privateRef = doc(db, 'users', user.uid, 'private', 'info');
@@ -232,19 +316,38 @@ export async function loadUserProgressFromFirestore(
     const snap = await getDoc(doc(db, 'users', uid));
     if (!snap.exists()) return null;
     const data = snap.data();
+    const wirdPoints = typeof data.wirdPoints === 'number' ? data.wirdPoints : 0;
+    const hadithPoints = typeof data.hadithPoints === 'number' ? data.hadithPoints : 0;
+    const storiesPoints = typeof data.storiesPoints === 'number' ? data.storiesPoints : 0;
+    const adhkarPoints = typeof data.adhkarPoints === 'number' ? data.adhkarPoints : 0;
+    const tasbihPoints = typeof data.tasbihPoints === 'number' ? data.tasbihPoints : 0;
+    const totalPoints = computeTotalPoints({
+      wirdPoints,
+      hadithPoints,
+      storiesPoints,
+      adhkarPoints,
+      tasbihPoints,
+    });
+    const seasonal = clampSeasonalPoints(
+      typeof data.rajabShabanPoints === 'number' ? data.rajabShabanPoints : 0,
+      typeof data.ramadanPoints === 'number' ? data.ramadanPoints : 0,
+      totalPoints
+    );
+
     return {
       uid: String(data.uid || uid),
       displayName: typeof data.displayName === 'string' ? data.displayName : 'مستخدم مُسلِم',
-      stage:
-        data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
+      stage: data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
       streak: typeof data.streak === 'number' ? data.streak : 0,
       lastActiveDate: typeof data.lastActiveDate === 'string' ? data.lastActiveDate : '',
-      wirdPoints: typeof data.wirdPoints === 'number' ? data.wirdPoints : 0,
-      hadithPoints: typeof data.hadithPoints === 'number' ? data.hadithPoints : 0,
-      storiesPoints: typeof data.storiesPoints === 'number' ? data.storiesPoints : 0,
-      adhkarPoints: typeof data.adhkarPoints === 'number' ? data.adhkarPoints : 0,
-      tasbihPoints: typeof data.tasbihPoints === 'number' ? data.tasbihPoints : 0,
-      totalPoints: typeof data.totalPoints === 'number' ? data.totalPoints : 0,
+      wirdPoints,
+      hadithPoints,
+      storiesPoints,
+      adhkarPoints,
+      tasbihPoints,
+      rajabShabanPoints: seasonal.rajabShabanPoints,
+      ramadanPoints: seasonal.ramadanPoints,
+      totalPoints,
       completedWirdIds: Array.isArray(data.completedWirdIds) ? data.completedWirdIds : [],
       completedHadithIds: Array.isArray(data.completedHadithIds) ? data.completedHadithIds : [],
       completedStoryIds: Array.isArray(data.completedStoryIds) ? data.completedStoryIds : [],
@@ -260,23 +363,13 @@ export async function loadUserProgressFromFirestore(
   }
 }
 
-export async function checkIsAdminUser(user: User | null): Promise<boolean> {
-  if (!user || !user.emailVerified) return false;
-  if (user.email === BOOTSTRAP_ADMIN_EMAIL) return true;
-  const path = `admins/${user.uid}`;
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
-  } catch {
-    return false;
-  }
-}
-
 export async function fetchTopUsersByCategory(
   category: LeaderboardCategory
 ): Promise<LeaderboardEntry[]> {
   const fieldMap: Record<LeaderboardCategory, string> = {
     total: 'totalPoints',
+    rajab_shaban: 'rajabShabanPoints',
+    ramadan: 'ramadanPoints',
     wird: 'wirdPoints',
     hadith: 'hadithPoints',
     stories: 'storiesPoints',
@@ -293,14 +386,16 @@ export async function fetchTopUsersByCategory(
       return {
         uid: d.id,
         displayName: typeof data.displayName === 'string' ? data.displayName : 'مستخدم مُسلِم',
-        stage:
-          data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
+        stage: data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
         streak: typeof data.streak === 'number' ? data.streak : 0,
         wirdPoints: typeof data.wirdPoints === 'number' ? data.wirdPoints : 0,
         hadithPoints: typeof data.hadithPoints === 'number' ? data.hadithPoints : 0,
         storiesPoints: typeof data.storiesPoints === 'number' ? data.storiesPoints : 0,
         adhkarPoints: typeof data.adhkarPoints === 'number' ? data.adhkarPoints : 0,
         tasbihPoints: typeof data.tasbihPoints === 'number' ? data.tasbihPoints : 0,
+        rajabShabanPoints:
+          typeof data.rajabShabanPoints === 'number' ? data.rajabShabanPoints : 0,
+        ramadanPoints: typeof data.ramadanPoints === 'number' ? data.ramadanPoints : 0,
         totalPoints: typeof data.totalPoints === 'number' ? data.totalPoints : 0,
         lastActiveDate: typeof data.lastActiveDate === 'string' ? data.lastActiveDate : '',
       };

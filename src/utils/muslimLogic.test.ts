@@ -2,16 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildMushafPages,
+  clampSeasonalPoints,
   createInitialProgress,
   evaluateDailyReset,
   findPageForAyah,
+  getCountdownParts,
   getDaysUntilHijriMonth,
   getDhikrPoints,
   getEffectiveStage,
   getHijriDateInfo,
+  getPointsPeriod,
+  getSeasonCountdownTarget,
   getStageProgress,
   incrementDhikrProgress,
   incrementTasbih,
+  isPostRamadanPeriod,
   isStageUnlocked,
   markLibraryRead,
   normalizeArabic,
@@ -32,6 +37,8 @@ test('toggling a wird task increments wirdPoints, totalPoints, and starts streak
   assert.equal(updated.wirdPoints, 20);
   assert.equal(updated.hadithPoints, 0);
   assert.equal(updated.storiesPoints, 0);
+  assert.equal(updated.rajabShabanPoints, 20);
+  assert.equal(updated.ramadanPoints, 0);
   assert.equal(updated.totalPoints, 20);
   assert.equal(updated.streak, 1);
   assert.equal(updated.lastActiveDate, '2026-02-01');
@@ -40,6 +47,7 @@ test('toggling a wird task increments wirdPoints, totalPoints, and starts streak
   // Unchecking subtracts points without dropping below zero
   const unchecked = toggleWirdTask(updated, 'rajab-fajr', 20, '2026-02-01');
   assert.equal(unchecked.wirdPoints, 0);
+  assert.equal(unchecked.rajabShabanPoints, 0);
   assert.equal(unchecked.totalPoints, 0);
   assert.deepEqual(unchecked.completedWirdIds, []);
 });
@@ -138,7 +146,57 @@ test('tasbih, adhkar repetition, points awarding, daily idempotency, and quran b
   assert.equal(state.quranBookmarkAyah, 15);
 });
 
-test('sortTopTenByCategory returns top 10 sorted by requested category', () => {
+test('seasonal points separate rajab+shaban, ramadan, and post-ramadan general periods', () => {
+  assert.equal(getPointsPeriod('rajab', 7, false), 'rajab_shaban');
+  assert.equal(getPointsPeriod('shaban', 8, false), 'rajab_shaban');
+  assert.equal(getPointsPeriod('ramadan', 9, false), 'ramadan');
+  assert.equal(getPointsPeriod('rajab', 10, false), 'general');
+  assert.equal(getPointsPeriod('ramadan', 7, true), 'ramadan');
+  assert.equal(getPointsPeriod('rajab', 10, true), 'rajab_shaban');
+
+  let state = createInitialProgress('2026-12-17');
+  // Rajab & Sha'ban actions
+  state = toggleWirdTask(state, 'rajab-1', 20, '2026-12-17', 'rajab_shaban');
+  state = incrementDhikrProgress(state, 'd1', 1, 5, '2026-12-17', 'rajab_shaban');
+  state = incrementTasbih(state, '2026-12-17', 'rajab_shaban');
+  state = markLibraryRead(state, 'hadith', 'h1', 15, '2026-12-17', 'rajab_shaban');
+  assert.equal(state.rajabShabanPoints, 41);
+  assert.equal(state.ramadanPoints, 0);
+  assert.equal(state.totalPoints, 41);
+
+  // Ramadan actions
+  state = toggleWirdTask(state, 'ramadan-1', 30, '2027-02-10', 'ramadan');
+  state = markLibraryRead(state, 'story', 's1', 25, '2027-02-10', 'ramadan');
+  state = incrementTasbih(state, '2027-02-10', 'ramadan');
+  assert.equal(state.rajabShabanPoints, 41);
+  assert.equal(state.ramadanPoints, 56);
+  assert.equal(state.totalPoints, 97);
+
+  // Unchecking a Ramadan task reduces only ramadanPoints
+  state = toggleWirdTask(state, 'ramadan-1', 30, '2027-02-10', 'ramadan');
+  assert.equal(state.rajabShabanPoints, 41);
+  assert.equal(state.ramadanPoints, 26);
+  assert.equal(state.totalPoints, 67);
+
+  // Post-Ramadan general actions increment totalPoints without mutating seasonal buckets
+  state = incrementTasbih(state, '2027-03-15', 'general');
+  state = incrementDhikrProgress(state, 'd2', 1, 5, '2027-03-15', 'general');
+  assert.equal(state.rajabShabanPoints, 41);
+  assert.equal(state.ramadanPoints, 26);
+  assert.equal(state.totalPoints, 73);
+
+  // Clamping prevents seasonal sum from exceeding totalPoints
+  assert.deepEqual(clampSeasonalPoints(80, 50, 100), {
+    rajabShabanPoints: 80,
+    ramadanPoints: 20,
+  });
+  assert.deepEqual(clampSeasonalPoints(-5, 20, 10), {
+    rajabShabanPoints: 0,
+    ramadanPoints: 10,
+  });
+});
+
+test('sortTopTenByCategory returns top 10 sorted by seasonal period and breakdown categories', () => {
   const entries: LeaderboardEntry[] = Array.from({ length: 14 }, (_, idx) => ({
     uid: `u${idx}`,
     displayName: `User ${idx}`,
@@ -149,9 +207,21 @@ test('sortTopTenByCategory returns top 10 sorted by requested category', () => {
     storiesPoints: idx * 8,
     adhkarPoints: 0,
     tasbihPoints: 0,
+    rajabShabanPoints: (14 - idx) * 15,
+    ramadanPoints: idx * 20,
     totalPoints: (14 - idx) * 10 + idx * 13,
     lastActiveDate: '2026-02-01',
   }));
+
+  const topRajabShaban = sortTopTenByCategory(entries, 'rajab_shaban');
+  assert.equal(topRajabShaban.length, 10);
+  assert.equal(topRajabShaban[0].uid, 'u0');
+  assert.equal(topRajabShaban[0].rajabShabanPoints, 210);
+
+  const topRamadan = sortTopTenByCategory(entries, 'ramadan');
+  assert.equal(topRamadan.length, 10);
+  assert.equal(topRamadan[0].uid, 'u13');
+  assert.equal(topRamadan[0].ramadanPoints, 260);
 
   const topWird = sortTopTenByCategory(entries, 'wird');
   assert.equal(topWird.length, 10);
@@ -169,22 +239,37 @@ test('normalizeArabic strips diacritics and normalizes alef/ta-marbuta for Surah
   assert.equal(normalizeArabic('سُورَةُ الأَعۡلَىٰ').includes(normalizeArabic('الاعلى')), true);
 });
 
-test('getHijriDateInfo returns accurate Hijri date and stage unlocking enforces Hijri month', () => {
+test('getHijriDateInfo, post-ramadan detection, and admin stage unlock bypass', () => {
   const hijri = getHijriDateInfo(new Date('2026-12-15T12:00:00Z'));
   assert.equal(hijri.month, 7);
   assert.equal(hijri.monthName, 'رجب');
   assert.equal(hijri.year, 1448);
   assert.ok(hijri.formattedFull.includes('رجب'));
 
-  // In Rajab (month 7): only rajab is unlocked
+  // In Rajab (month 7): only rajab is unlocked for regular user
+  assert.equal(isPostRamadanPeriod(7), false);
+  assert.equal(isPostRamadanPeriod(8), false);
+  assert.equal(isPostRamadanPeriod(9), false);
+  assert.equal(isPostRamadanPeriod(10), true);
+  assert.equal(isPostRamadanPeriod(6), true);
+
   assert.equal(isStageUnlocked('rajab', 7), true);
   assert.equal(isStageUnlocked('shaban', 7), false);
   assert.equal(isStageUnlocked('ramadan', 7), false);
   assert.equal(getEffectiveStage('ramadan', 7), 'rajab');
 
-  // Trying to switch to a locked stage in Rajab is ignored
+  // Admin can unlock and switch to any stage regardless of Hijri month
+  assert.equal(isStageUnlocked('rajab', 7, true), true);
+  assert.equal(isStageUnlocked('shaban', 7, true), true);
+  assert.equal(isStageUnlocked('ramadan', 7, true), true);
+  assert.equal(isStageUnlocked('ramadan', 10, true), true);
+  assert.equal(getEffectiveStage('ramadan', 7, true), 'ramadan');
+  assert.equal(getEffectiveStage('shaban', 10, true), 'shaban');
+
   const base = createInitialProgress('2026-12-15');
-  assert.equal(setStage(base, 'shaban', 7).stage, 'rajab');
+  assert.equal(setStage(base, 'shaban', 7, false).stage, 'rajab');
+  assert.equal(setStage(base, 'ramadan', 7, true).stage, 'ramadan');
+  assert.equal(setStage(base, 'shaban', 10, true).stage, 'shaban');
 
   // In Sha'ban (month 8): rajab & shaban unlocked, ramadan still locked
   assert.equal(isStageUnlocked('rajab', 8), true);
@@ -196,13 +281,43 @@ test('getHijriDateInfo returns accurate Hijri date and stage unlocking enforces 
   assert.equal(isStageUnlocked('ramadan', 9), true);
   assert.equal(getEffectiveStage('ramadan', 9), 'ramadan');
 
-  // Outside months 7-9: seasonal stages remain locked
+  // Outside months 7-9: seasonal stages remain locked for regular users
   assert.equal(isStageUnlocked('rajab', 6), false);
   assert.equal(isStageUnlocked('ramadan', 10), false);
 
   // Days until next Hijri month
   assert.equal(getDaysUntilHijriMonth({ day: 6, month: 7 }, 8), 25);
   assert.equal(getDaysUntilHijriMonth({ day: 6, month: 7 }, 9), 54);
+});
+
+test('season countdown targets next milestone across Rajab, Shaban, Ramadan, and post-Ramadan', () => {
+  const rajabNow = new Date('2026-12-17T12:00:00Z');
+  const rajabTarget = getSeasonCountdownTarget(rajabNow);
+  assert.equal(rajabTarget.targetMonth, 8);
+  assert.ok(rajabTarget.targetDate.getTime() > rajabNow.getTime());
+
+  const shawwalNow = new Date('2027-03-15T12:00:00Z');
+  const shawwalHijri = getHijriDateInfo(shawwalNow);
+  assert.equal(isPostRamadanPeriod(shawwalHijri.month), true);
+  const shawwalTarget = getSeasonCountdownTarget(shawwalNow);
+  assert.equal(shawwalTarget.targetMonth, 7);
+  assert.ok(shawwalTarget.targetDate.getTime() > shawwalNow.getTime());
+
+  const parts = getCountdownParts(
+    new Date('2027-01-01T00:00:00Z'),
+    new Date('2027-01-03T04:05:06Z')
+  );
+  assert.equal(parts.days, 2);
+  assert.equal(parts.hours, 4);
+  assert.equal(parts.minutes, 5);
+  assert.equal(parts.seconds, 6);
+
+  const pastParts = getCountdownParts(
+    new Date('2027-01-05T00:00:00Z'),
+    new Date('2027-01-03T00:00:00Z')
+  );
+  assert.equal(pastParts.totalMs, 0);
+  assert.equal(pastParts.days, 0);
 });
 
 test('buildMushafPages groups connected ayahs per Mushaf page and locates bookmarks', () => {

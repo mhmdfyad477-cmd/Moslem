@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, getDocs } from 'firebase/firestore/lite';
 import {
   ArrowRight,
   Award,
@@ -8,7 +8,6 @@ import {
   Flame,
   LogIn,
   LogOut,
-  Mail,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -23,6 +22,7 @@ import {
   formatFirebaseAuthError,
   logOut,
   signInAdminWithEmail,
+  withNetworkTimeout,
 } from './firebase';
 import {
   computeTotalPoints,
@@ -98,7 +98,7 @@ function sortAllUsersByCategory(
  * admin can inspect both the top 10 and the complete user directory.
  */
 async function fetchAllRegisteredUsers(): Promise<LeaderboardEntry[]> {
-  const snap = await getDocs(collection(db, 'users'));
+  const snap = await withNetworkTimeout(getDocs(collection(db, 'users')), 'list-all-users');
   return snap.docs.map((docSnap) => {
     const data = docSnap.data();
     const rawName = typeof data.displayName === 'string' ? data.displayName.trim() : '';
@@ -121,7 +121,8 @@ async function fetchAllRegisteredUsers(): Promise<LeaderboardEntry[]> {
     return {
       uid: docSnap.id,
       displayName: rawName || 'مستخدم مُسلِم',
-      contactEmail: normalizeContactEmail(data.contactEmail),
+      contactEmail:
+        normalizeContactEmail(data.contactEmail) || normalizeContactEmail(data.email),
       stage: data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
       streak: toSafeNumber(data.streak),
       wirdPoints,
@@ -152,7 +153,8 @@ export default function AdminApp() {
   const [userSearch, setUserSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [revealedEmails, setRevealedEmails] = useState<Record<string, string>>({});
+  const [checkedPrivateEmails, setCheckedPrivateEmails] = useState<Record<string, true>>({});
+  const loadVersionRef = useRef(0);
 
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -167,32 +169,77 @@ export default function AdminApp() {
         const adminOk = await checkIsAdminUser(nextUser);
         setIsAdmin(adminOk);
         if (!adminOk) {
+          loadVersionRef.current += 1;
           setAllEntries([]);
+          setCheckedPrivateEmails({});
           setUserSearch('');
         }
       } else {
+        loadVersionRef.current += 1;
         setIsAdmin(false);
         setAllEntries([]);
+        setCheckedPrivateEmails({});
         setUserSearch('');
-        setRevealedEmails({});
       }
       setAuthReady(true);
     });
-    return unsub;
+    return () => {
+      loadVersionRef.current += 1;
+      unsub();
+    };
   }, []);
 
   const loadUsers = useCallback(async () => {
     if (!authReady || !user || !isAdmin) return;
+    const version = ++loadVersionRef.current;
     setLoading(true);
     setErrorMsg(null);
+    setCheckedPrivateEmails({});
     try {
       const rows = await fetchAllRegisteredUsers();
+      if (loadVersionRef.current !== version) return;
       setAllEntries(rows);
+      setLoading(false);
+
+      // Hydrate contact emails stored in /users/{uid}/private/info for docs without contactEmail
+      const missing = sortAllUsersByCategory(rows, 'total').filter((r) => !r.contactEmail);
+      const BATCH_SIZE = 10;
+      for (let i = 0; i < missing.length; i += BATCH_SIZE) {
+        if (loadVersionRef.current !== version) return;
+        const batch = missing.slice(i, i + BATCH_SIZE);
+        const settled = await Promise.allSettled(
+          batch.map(async (entry) => ({
+            uid: entry.uid,
+            email: normalizeContactEmail(await fetchWinnerContactEmail(entry.uid)),
+          }))
+        );
+        if (loadVersionRef.current !== version) return;
+
+        const foundMap: Record<string, string> = {};
+        const checkedUids: Record<string, true> = {};
+        for (let j = 0; j < settled.length; j++) {
+          checkedUids[batch[j].uid] = true;
+          const result = settled[j];
+          if (result.status === 'fulfilled' && result.value.email) {
+            foundMap[result.value.uid] = result.value.email;
+          }
+        }
+        if (Object.keys(foundMap).length > 0) {
+          setAllEntries((prev) =>
+            prev.map((entry) =>
+              foundMap[entry.uid] && !entry.contactEmail
+                ? { ...entry, contactEmail: foundMap[entry.uid] }
+                : entry
+            )
+          );
+        }
+        setCheckedPrivateEmails((prev) => ({ ...prev, ...checkedUids }));
+      }
     } catch {
+      if (loadVersionRef.current !== version) return;
       setErrorMsg(
         'تعذر تحميل بيانات المستخدمين من Firestore. تأكد من نشر قواعد الأمان (firestore.rules) وإدراج بريد الأدمن واتصال الشبكة.'
       );
-    } finally {
       setLoading(false);
     }
   }, [authReady, user, isAdmin]);
@@ -246,22 +293,6 @@ export default function AdminApp() {
     }
   };
 
-  const handleRevealEmail = async (uid: string) => {
-    if (revealedEmails[uid]) return;
-    try {
-      const email = await fetchWinnerContactEmail(uid);
-      setRevealedEmails((prev) => ({
-        ...prev,
-        [uid]: email || 'غير متوفر',
-      }));
-    } catch {
-      setRevealedEmails((prev) => ({
-        ...prev,
-        [uid]: 'تعذر الجلب',
-      }));
-    }
-  };
-
   const sortedAllUsers = useMemo(
     () => sortAllUsersByCategory(allEntries, category),
     [allEntries, category]
@@ -277,28 +308,40 @@ export default function AdminApp() {
     [sortedAllUsers]
   );
 
-  const getExportContactEmail = useCallback(
-    (entry: LeaderboardEntry): string => {
-      const direct = entry.contactEmail?.trim();
-      if (direct) return direct;
-      const revealed = revealedEmails[entry.uid];
-      if (!revealed || revealed === 'غير متوفر' || revealed === 'تعذر الجلب') return '';
-      return revealed;
-    },
-    [revealedEmails]
-  );
+  const getExportContactEmail = useCallback((entry: LeaderboardEntry): string => {
+    return entry.contactEmail?.trim() || '';
+  }, []);
 
   const filteredAllUsers = useMemo(() => {
     const normalizedQuery = normalizeArabic(userSearch);
     const rawLower = userSearch.trim().toLowerCase();
     if (!normalizedQuery && !rawLower) return sortedAllUsers;
     return sortedAllUsers.filter((entry) => {
-      const matchesName = normalizeArabic(entry.displayName).includes(normalizedQuery);
+      const matchesName =
+        Boolean(normalizedQuery) && normalizeArabic(entry.displayName).includes(normalizedQuery);
       const email = getExportContactEmail(entry).toLowerCase();
       const matchesEmail = Boolean(rawLower) && email.includes(rawLower);
       return matchesName || matchesEmail;
     });
   }, [sortedAllUsers, userSearch, getExportContactEmail]);
+
+  const renderContactCell = (entry: LeaderboardEntry) => {
+    const email = entry.contactEmail?.trim();
+    if (email) {
+      return (
+        <span
+          dir="ltr"
+          className="inline-block text-xs font-medium text-[#1b4332] dark:text-[#6fd1a2] select-all"
+        >
+          {email}
+        </span>
+      );
+    }
+    if (!checkedPrivateEmails[entry.uid]) {
+      return <span className="text-xs text-[#78847a] dark:text-[#8fa096]">...</span>;
+    }
+    return <span className="text-xs text-[#78847a] dark:text-[#8fa096]">غير مضاف</span>;
+  };
 
   const activeCategoryLabel =
     PERIOD_TABS.find((t) => t.id === category)?.label ??
@@ -661,6 +704,9 @@ export default function AdminApp() {
                           <tr className="border-b border-[#efe9dc] dark:border-[#223029] text-xs text-[#556157] dark:text-[#a6b5ac] bg-[#f7f4ed]/70 dark:bg-[#0f1714]/60">
                             <th className="py-3.5 px-3 font-semibold whitespace-nowrap">الترتيب</th>
                             <th className="py-3.5 px-3 font-semibold whitespace-nowrap">المتسابق</th>
+                            <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
+                              بريد التواصل
+                            </th>
                             <th
                               className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('rajab_shaban')}`}
                             >
@@ -670,6 +716,11 @@ export default function AdminApp() {
                               className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('ramadan')}`}
                             >
                               رمضان
+                            </th>
+                            <th
+                              className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('total')}`}
+                            >
+                              الإجمالي
                             </th>
                             <th
                               className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('wird')}`}
@@ -690,19 +741,11 @@ export default function AdminApp() {
                               الأذكار والسبحة
                             </th>
                             <th
-                              className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('total')}`}
-                            >
-                              الإجمالي
-                            </th>
-                            <th
                               className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('streak')}`}
                             >
                               الانتظام
                             </th>
                             <th className="py-3.5 px-3 font-semibold whitespace-nowrap">المرحلة</th>
-                            <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
-                              بريد التواصل
-                            </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#efe9dc] dark:divide-[#223029] text-sm">
@@ -717,6 +760,9 @@ export default function AdminApp() {
                               <td className="py-3.5 px-3 font-semibold text-[#1c241e] dark:text-[#ece8df] whitespace-nowrap">
                                 {entry.displayName}
                               </td>
+                              <td className="py-3.5 px-3 whitespace-nowrap">
+                                {renderContactCell(entry)}
+                              </td>
                               <td
                                 className={`py-3.5 px-3 tabular-nums font-semibold ${activeColClass('rajab_shaban')}`}
                               >
@@ -726,6 +772,11 @@ export default function AdminApp() {
                                 className={`py-3.5 px-3 tabular-nums font-semibold ${activeColClass('ramadan')}`}
                               >
                                 {entry.ramadanPoints ?? 0}
+                              </td>
+                              <td
+                                className={`py-3.5 px-3 tabular-nums font-bold ${activeColClass('total')}`}
+                              >
+                                {entry.totalPoints}
                               </td>
                               <td
                                 className={`py-3.5 px-3 tabular-nums ${activeColClass('wird')}`}
@@ -746,11 +797,6 @@ export default function AdminApp() {
                                 {(entry.adhkarPoints ?? 0) + (entry.tasbihPoints ?? 0)}
                               </td>
                               <td
-                                className={`py-3.5 px-3 tabular-nums font-bold ${activeColClass('total')}`}
-                              >
-                                {entry.totalPoints}
-                              </td>
-                              <td
                                 className={`py-3.5 px-3 tabular-nums whitespace-nowrap ${activeColClass('streak')}`}
                               >
                                 <span className="inline-flex items-center gap-1 font-semibold">
@@ -760,33 +806,6 @@ export default function AdminApp() {
                               </td>
                               <td className="py-3.5 px-3 text-xs text-[#556157] dark:text-[#a6b5ac] whitespace-nowrap">
                                 {STAGE_LABELS[entry.stage]}
-                              </td>
-                              <td className="py-3.5 px-3 whitespace-nowrap">
-                                {entry.contactEmail ? (
-                                  <span
-                                    dir="ltr"
-                                    className="inline-block text-xs text-[#1c241e] dark:text-[#ece8df] select-all"
-                                  >
-                                    {entry.contactEmail}
-                                  </span>
-                                ) : revealedEmails[entry.uid] ? (
-                                  <span
-                                    dir={revealedEmails[entry.uid].includes('@') ? 'ltr' : 'rtl'}
-                                    className="inline-block text-xs text-[#556157] dark:text-[#a6b5ac] select-all"
-                                  >
-                                    {revealedEmails[entry.uid]}
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleRevealEmail(entry.uid)}
-                                    aria-label={`عرض البريد الإلكتروني لـ ${entry.displayName}`}
-                                    className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#d6cdbc] dark:border-[#2c4037] px-2.5 py-1 text-xs font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25]"
-                                  >
-                                    <Mail className="w-3.5 h-3.5" />
-                                    <span>عرض البريد</span>
-                                  </button>
-                                )}
                               </td>
                             </tr>
                           ))}
@@ -863,6 +882,9 @@ export default function AdminApp() {
                               <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
                                 المستخدم
                               </th>
+                              <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
+                                بريد التواصل
+                              </th>
                               <th
                                 className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('rajab_shaban')}`}
                               >
@@ -889,9 +911,6 @@ export default function AdminApp() {
                               <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
                                 آخر نشاط
                               </th>
-                              <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
-                                بريد التواصل
-                              </th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#efe9dc] dark:divide-[#223029] text-sm">
@@ -905,6 +924,9 @@ export default function AdminApp() {
                                 </td>
                                 <td className="py-3 px-3 font-semibold text-[#1c241e] dark:text-[#ece8df] whitespace-nowrap">
                                   {entry.displayName}
+                                </td>
+                                <td className="py-3 px-3 whitespace-nowrap">
+                                  {renderContactCell(entry)}
                                 </td>
                                 <td
                                   className={`py-3 px-3 tabular-nums font-semibold ${activeColClass('rajab_shaban')}`}
@@ -934,33 +956,6 @@ export default function AdminApp() {
                                 </td>
                                 <td className="py-3 px-3 text-xs tabular-nums text-[#556157] dark:text-[#a6b5ac] whitespace-nowrap">
                                   {entry.lastActiveDate || '—'}
-                                </td>
-                                <td className="py-3 px-3 whitespace-nowrap">
-                                  {entry.contactEmail ? (
-                                    <span
-                                      dir="ltr"
-                                      className="inline-block text-xs text-[#1c241e] dark:text-[#ece8df] select-all"
-                                    >
-                                      {entry.contactEmail}
-                                    </span>
-                                  ) : revealedEmails[entry.uid] ? (
-                                    <span
-                                      dir={revealedEmails[entry.uid].includes('@') ? 'ltr' : 'rtl'}
-                                      className="inline-block text-xs text-[#556157] dark:text-[#a6b5ac] select-all"
-                                    >
-                                      {revealedEmails[entry.uid]}
-                                    </span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleRevealEmail(entry.uid)}
-                                      aria-label={`عرض البريد الإلكتروني للمستخدم ${entry.displayName}`}
-                                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#d6cdbc] dark:border-[#2c4037] px-2.5 py-1 text-xs font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25]"
-                                    >
-                                      <Mail className="w-3.5 h-3.5" />
-                                      <span>عرض البريد</span>
-                                    </button>
-                                  )}
                                 </td>
                               </tr>
                             ))}

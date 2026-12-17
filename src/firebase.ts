@@ -19,7 +19,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-} from 'firebase/firestore';
+} from 'firebase/firestore/lite';
 import {
   clampSeasonalPoints,
   computeTotalPoints,
@@ -171,7 +171,7 @@ export async function checkIsAdminUser(user: User | null): Promise<boolean> {
   if (currentEmail && allowedEmails.includes(currentEmail)) return true;
 
   try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
+    const snap = await withNetworkTimeout(getDoc(doc(db, 'admins', user.uid)), 'get-admin');
     return snap.exists();
   } catch {
     return false;
@@ -236,6 +236,34 @@ function buildSanitizedPayload(user: User, state: UserProgressState) {
   };
 }
 
+const FIRESTORE_TIMEOUT_MS = 12_000;
+let usersContactFieldUnsupported = false;
+
+function isPermissionDeniedError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+  const message = 'message' in error ? String((error as { message?: unknown }).message ?? '') : '';
+  return code.includes('permission-denied') || message.includes('PERMISSION_DENIED');
+}
+
+export function withNetworkTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      reject(new Error(`Firestore request timed out (${label})`));
+    }, FIRESTORE_TIMEOUT_MS);
+    promise.then(
+      (value) => {
+        globalThis.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        globalThis.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function syncUserProgressToFirestore(
   user: User,
   state: UserProgressState
@@ -250,42 +278,75 @@ export async function syncUserProgressToFirestore(
   let existsSnap = false;
   let existingHasContactEmail = false;
   try {
-    const snap = await getDoc(userRef);
+    const snap = await withNetworkTimeout(getDoc(userRef), 'get-user');
     existsSnap = snap.exists();
     existingHasContactEmail = existsSnap && typeof snap.data()?.contactEmail === 'string';
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, userPath);
   }
 
-  // Only include contactEmail when populated or clearing a previously stored field
-  const writePayload =
-    contactEmail || existingHasContactEmail ? { ...payload, contactEmail } : payload;
+  const writeUserDoc = async (dataToWrite: Record<string, unknown>) => {
+    if (!existsSnap) {
+      await withNetworkTimeout(
+        setDoc(userRef, {
+          uid: user.uid,
+          ...dataToWrite,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        'create-user'
+      );
+    } else {
+      await withNetworkTimeout(
+        updateDoc(userRef, {
+          ...dataToWrite,
+          updatedAt: serverTimestamp(),
+        }),
+        'update-user'
+      );
+    }
+  };
+
+  // Only include contactEmail on users/{uid} when populated (or clearing a previously stored field)
+  // and if the deployed Firestore rules accept it.
+  const shouldIncludeContactOnUserDoc =
+    !usersContactFieldUnsupported && Boolean(contactEmail || existingHasContactEmail);
+  const writePayload = shouldIncludeContactOnUserDoc ? { ...payload, contactEmail } : payload;
 
   try {
-    if (!existsSnap) {
-      await setDoc(userRef, {
-        uid: user.uid,
-        ...writePayload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(userRef, {
-        ...writePayload,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await writeUserDoc(writePayload);
   } catch (error) {
-    handleFirestoreError(error, existsSnap ? OperationType.UPDATE : OperationType.CREATE, userPath);
+    if (shouldIncludeContactOnUserDoc && isPermissionDeniedError(error)) {
+      // Deployed rules have not yet added `contactEmail` to users/{uid}; persist base progress
+      // cleanly and rely on /users/{uid}/private/info for the contact email.
+      usersContactFieldUnsupported = true;
+      try {
+        await writeUserDoc(payload);
+      } catch (retryError) {
+        handleFirestoreError(
+          retryError,
+          existsSnap ? OperationType.UPDATE : OperationType.CREATE,
+          userPath
+        );
+      }
+    } else {
+      handleFirestoreError(
+        error,
+        existsSnap ? OperationType.UPDATE : OperationType.CREATE,
+        userPath
+      );
+    }
   }
 
-  // Store email in isolated PII subcollection (/users/{uid}/private/info) when present
-  if (user.email && user.email.length >= 3 && user.email.length <= 120) {
+  // Also store contact email (or auth email) in isolated PII subcollection (/users/{uid}/private/info)
+  // so admins can always read it even before updated users/{uid} rules are published.
+  const privateEmail = contactEmail || normalizeContactEmail(user.email);
+  if (privateEmail && privateEmail.length >= 3 && privateEmail.length <= 120) {
     const privatePath = `users/${user.uid}/private/info`;
     const privateRef = doc(db, 'users', user.uid, 'private', 'info');
     let privateExists = false;
     try {
-      const pSnap = await getDoc(privateRef);
+      const pSnap = await withNetworkTimeout(getDoc(privateRef), 'get-private');
       privateExists = pSnap.exists();
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, privatePath);
@@ -293,17 +354,23 @@ export async function syncUserProgressToFirestore(
 
     try {
       if (!privateExists) {
-        await setDoc(privateRef, {
-          uid: user.uid,
-          email: user.email.slice(0, 120),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await withNetworkTimeout(
+          setDoc(privateRef, {
+            uid: user.uid,
+            email: privateEmail.slice(0, 120),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          'create-private'
+        );
       } else {
-        await updateDoc(privateRef, {
-          email: user.email.slice(0, 120),
-          updatedAt: serverTimestamp(),
-        });
+        await withNetworkTimeout(
+          updateDoc(privateRef, {
+            email: privateEmail.slice(0, 120),
+            updatedAt: serverTimestamp(),
+          }),
+          'update-private'
+        );
       }
     } catch (error) {
       handleFirestoreError(
@@ -321,9 +388,17 @@ export async function loadUserProgressFromFirestore(
   if (!uid) return null;
   const path = `users/${uid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', uid));
+    const snap = await withNetworkTimeout(getDoc(doc(db, 'users', uid)), 'load-user');
     if (!snap.exists()) return null;
     const data = snap.data();
+    let contactEmail = normalizeContactEmail(data.contactEmail);
+    if (!contactEmail) {
+      try {
+        contactEmail = normalizeContactEmail(await fetchWinnerContactEmail(uid));
+      } catch {
+        // Ignore if private contact record is absent
+      }
+    }
     const wirdPoints = typeof data.wirdPoints === 'number' ? data.wirdPoints : 0;
     const hadithPoints = typeof data.hadithPoints === 'number' ? data.hadithPoints : 0;
     const storiesPoints = typeof data.storiesPoints === 'number' ? data.storiesPoints : 0;
@@ -345,7 +420,7 @@ export async function loadUserProgressFromFirestore(
     return {
       uid: String(data.uid || uid),
       displayName: typeof data.displayName === 'string' ? data.displayName : 'مستخدم مُسلِم',
-      contactEmail: normalizeContactEmail(data.contactEmail),
+      contactEmail,
       stage: data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
       streak: typeof data.streak === 'number' ? data.streak : 0,
       lastActiveDate: typeof data.lastActiveDate === 'string' ? data.lastActiveDate : '',
@@ -389,7 +464,7 @@ export async function fetchTopUsersByCategory(
 
   try {
     const q = query(collection(db, 'users'), orderBy(orderField, 'desc'), limit(10));
-    const snap = await getDocs(q);
+    const snap = await withNetworkTimeout(getDocs(q), 'list-top-users');
     return snap.docs.map((d) => {
       const data = d.data();
       return {
@@ -418,7 +493,10 @@ export async function fetchTopUsersByCategory(
 export async function fetchWinnerContactEmail(userId: string): Promise<string | null> {
   const path = `users/${userId}/private/info`;
   try {
-    const snap = await getDoc(doc(db, 'users', userId, 'private', 'info'));
+    const snap = await withNetworkTimeout(
+      getDoc(doc(db, 'users', userId, 'private', 'info')),
+      'get-winner-email'
+    );
     if (!snap.exists()) return null;
     const email = snap.data().email;
     return typeof email === 'string' ? email : null;

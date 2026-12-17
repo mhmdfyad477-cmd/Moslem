@@ -83,10 +83,16 @@ export default function App() {
   const syncTimerRef = useRef<number | null>(null);
   const anonAttemptedRef = useRef(false);
   const userRef = useRef<User | null>(null);
+  const progressRef = useRef(progress);
+  const wasOfflineRef = useRef(!isOnline);
 
   useEffect(() => {
     userRef.current = user;
   }, [user]);
+
+  useEffect(() => {
+    progressRef.current = progress;
+  }, [progress]);
 
   useEffect(() => {
     return () => {
@@ -153,18 +159,18 @@ export default function App() {
       }
       if (!active) return;
 
+      const prev = progressRef.current;
+      let nextState: UserProgressState;
       let stateToPush: UserProgressState | null = null;
-      setProgress((prev) => {
-        const switchingAccounts = Boolean(prev.uid && prev.uid !== nextUser.uid);
-        if (switchingAccounts) {
-          const freshBase: UserProgressState = {
-            ...createCleanVisitorProgress(prev.theme),
-            uid: nextUser.uid,
-            displayName: nextUser.displayName || (adminFlag ? 'الأدمن' : 'مستخدم مُسلِم'),
-          };
-          return mergeRemoteAndLocalProgress(freshBase, remote);
-        }
-
+      const switchingAccounts = Boolean(prev.uid && prev.uid !== nextUser.uid);
+      if (switchingAccounts) {
+        const freshBase: UserProgressState = {
+          ...createCleanVisitorProgress(prev.theme),
+          uid: nextUser.uid,
+          displayName: nextUser.displayName || (adminFlag ? 'الأدمن' : 'مستخدم مُسلِم'),
+        };
+        nextState = mergeRemoteAndLocalProgress(freshBase, remote);
+      } else {
         const merged = mergeRemoteAndLocalProgress(
           {
             ...prev,
@@ -178,7 +184,7 @@ export default function App() {
         );
         const remoteTotal = remote?.totalPoints ?? 0;
         const hasNewLocalProfile =
-          (merged.contactEmail &&
+          (Boolean(merged.contactEmail) &&
             merged.contactEmail !== normalizeContactEmail(remote?.contactEmail)) ||
           (merged.displayName !== 'مستخدم مُسلِم' && merged.displayName !== remote?.displayName);
         if (
@@ -188,8 +194,10 @@ export default function App() {
         ) {
           stateToPush = merged;
         }
-        return merged;
-      });
+        nextState = merged;
+      }
+      progressRef.current = nextState;
+      setProgress(nextState);
 
       if (stateToPush && navigator.onLine) {
         syncUserProgressToFirestore(nextUser, stateToPush).catch(() => {
@@ -227,6 +235,24 @@ export default function App() {
     },
     [isOnline]
   );
+
+  // Sync automatically when recovering from an offline state
+  useEffect(() => {
+    if (!isOnline) {
+      wasOfflineRef.current = true;
+      return;
+    }
+    if (!wasOfflineRef.current) return;
+    wasOfflineRef.current = false;
+    if (userRef.current) {
+      scheduleCloudSync(progressRef.current, 300);
+    } else if (!anonAttemptedRef.current) {
+      anonAttemptedRef.current = true;
+      signInAsAnonymous().catch((err) => {
+        setLastSyncMessage(formatFirebaseAuthError(err));
+      });
+    }
+  }, [isOnline, scheduleCloudSync]);
 
   const updateProgress = useCallback(
     (updater: (prev: UserProgressState) => UserProgressState, delayMs = 1200) => {

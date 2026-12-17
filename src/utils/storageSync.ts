@@ -10,6 +10,30 @@ import {
 } from './muslimLogic';
 
 const STORAGE_KEY = 'muslim_pwa_progress_v1';
+const ADMIN_EXIT_STORAGE_KEY = 'muslim_pwa_admin_exited';
+
+export function markAdminExited(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(ADMIN_EXIT_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage access errors gracefully
+  }
+}
+
+export function consumeAdminExited(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const flag = window.sessionStorage.getItem(ADMIN_EXIT_STORAGE_KEY);
+    if (flag === '1') {
+      window.sessionStorage.removeItem(ADMIN_EXIT_STORAGE_KEY);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 function safeInt(value: unknown, fallback: number, min = 0): number {
   return typeof value === 'number' && Number.isFinite(value)

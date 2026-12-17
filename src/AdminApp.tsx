@@ -28,6 +28,7 @@ import {
   type StageId,
 } from './utils/muslimLogic';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { markAdminExited } from './utils/storageSync';
 
 const STAGE_LABELS: Record<StageId, string> = {
   rajab: 'رجب (الغرس)',
@@ -68,6 +69,7 @@ export default function AdminApp() {
   const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
+  const [isExiting, setIsExiting] = useState(false);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
@@ -131,6 +133,23 @@ export default function AdminApp() {
       setLoginError(formatFirebaseAuthError(err));
     } finally {
       setLoginBusy(false);
+    }
+  };
+
+  const handleReturnToApp = () => {
+    window.location.assign('./');
+  };
+
+  const handleExitAdminAccount = async () => {
+    if (isExiting) return;
+    setIsExiting(true);
+    try {
+      markAdminExited();
+      await logOut();
+    } catch {
+      // Proceed to main app even if sign-out encounters a transient error
+    } finally {
+      window.location.replace('./');
     }
   };
 
@@ -213,34 +232,29 @@ export default function AdminApp() {
               مُسلِم · لوحة الأدمن
             </a>
 
-            <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#556157] dark:text-[#a6b5ac]">
+            <div className="flex items-center gap-2 shrink-0">
               <a
                 href="./"
-                className="inline-flex items-center gap-1.5 hover:text-[#1c241e] dark:hover:text-[#ece8df] whitespace-nowrap"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleReturnToApp();
+                }}
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-[#1c241e] dark:text-[#ece8df] hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25] whitespace-nowrap"
               >
-                <ArrowRight className="w-4 h-4" />
-                <span>العودة للتطبيق</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">العودة للتطبيق</span>
+                <span className="sm:hidden">التطبيق</span>
               </a>
-            </nav>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {!needsAdminLogin ? (
+              {!needsAdminLogin && (
                 <button
                   type="button"
-                  onClick={() => void logOut()}
-                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] px-4 py-2 text-xs sm:text-sm font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25] whitespace-nowrap"
+                  onClick={() => void handleExitAdminAccount()}
+                  disabled={isExiting}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-[#1b4332] text-white dark:bg-[#34a874] dark:text-[#0f1714] px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium hover:bg-[#143326] disabled:opacity-60 whitespace-nowrap"
                 >
-                  <LogOut className="w-4 h-4" />
-                  <span>خروج</span>
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span>{isExiting ? 'جاري الخروج...' : 'خروج الأدمن'}</span>
                 </button>
-              ) : (
-                <a
-                  href="./"
-                  className="md:hidden min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] px-3.5 py-2 text-xs font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25] whitespace-nowrap"
-                >
-                  <ArrowRight className="w-4 h-4" />
-                  <span>التطبيق</span>
-                </a>
               )}
             </div>
           </div>
@@ -286,8 +300,12 @@ export default function AdminApp() {
             )}
           </section>
 
-          {!authReady ? (
-            <div className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] p-10 text-center text-sm text-[#556157]">
+          {isExiting ? (
+            <div className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] p-10 text-center text-sm text-[#556157] dark:text-[#a6b5ac]">
+              جاري الخروج من وضع الأدمن والعودة إلى التطبيق...
+            </div>
+          ) : !authReady ? (
+            <div className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] p-10 text-center text-sm text-[#556157] dark:text-[#a6b5ac]">
               جاري التحقق من الجلسة...
             </div>
           ) : needsAdminLogin ? (
@@ -298,8 +316,7 @@ export default function AdminApp() {
                 </div>
                 <h2 className="text-xl font-bold">تسجيل دخول الأدمن</h2>
                 <p className="text-xs sm:text-sm text-[#556157] dark:text-[#a6b5ac] leading-relaxed">
-                  أدخل البريد الإلكتروني وكلمة المرور لحساب الأدمن المسجّل في Firebase
-                  Authentication.
+                  أدخل البريد الإلكتروني وكلمة المرور لحساب الأدمن المسجّل في لوحة المصادقة
                 </p>
               </div>
 
@@ -361,6 +378,16 @@ export default function AdminApp() {
                   <span>{loginBusy ? 'جاري التحقق...' : 'دخول الأدمن'}</span>
                 </button>
               </form>
+
+              <div className="pt-2 border-t border-[#efe9dc] dark:border-[#223029] text-center">
+                <a
+                  href="./"
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium text-[#556157] dark:text-[#a6b5ac] hover:text-[#1b4332] dark:hover:text-[#52b788]"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                  <span>العودة إلى واجهة الموقع الرئيسية</span>
+                </a>
+              </div>
             </div>
           ) : !isAdmin ? (
             <div className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] p-8 text-center space-y-4 max-w-lg mx-auto">

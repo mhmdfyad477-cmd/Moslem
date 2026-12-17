@@ -41,6 +41,7 @@ import {
   type UserProgressState,
 } from './utils/muslimLogic';
 import {
+  consumeAdminExited,
   loadLocalProgress,
   mergeRemoteAndLocalProgress,
   saveLocalProgress,
@@ -48,17 +49,30 @@ import {
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PWAInstallButton } from './components/PWAInstallModal';
-import { WirdSection, type PlatformSectionId } from './components/WirdSection';
+import { WirdSection, type MainTab } from './components/WirdSection';
 import { QuranSection } from './components/QuranSection';
 import { AdhkarTasbihSection } from './components/AdhkarTasbihSection';
 import { LibrarySection } from './components/LibrarySection';
 import { SyncAccountModal } from './components/SyncAccountModal';
 
-const SECTION_IDS: PlatformSectionId[] = ['overview', 'adhkar', 'quran', 'library'];
+function createCleanVisitorProgress(theme: 'light' | 'dark'): UserProgressState {
+  return {
+    ...createInitialProgress(getLocalDateKey()),
+    theme,
+  };
+}
 
 export default function App() {
-  const [progress, setProgress] = useState<UserProgressState>(() => loadLocalProgress());
-  const [activeSection, setActiveSection] = useState<PlatformSectionId>('overview');
+  const [progress, setProgress] = useState<UserProgressState>(() => {
+    const stored = loadLocalProgress();
+    // If returning right after explicitly signing out of the admin account,
+    // reset to a fresh visitor state (keeping theme) so admin state never lingers.
+    if (consumeAdminExited()) {
+      return createCleanVisitorProgress(stored.theme);
+    }
+    return stored;
+  });
+  const [activeTab, setActiveTab] = useState<MainTab>('wird');
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -68,14 +82,7 @@ export default function App() {
 
   const syncTimerRef = useRef<number | null>(null);
   const anonAttemptedRef = useRef(false);
-  const manualSignOutRef = useRef(false);
   const userRef = useRef<User | null>(null);
-  const sectionRefs = useRef<Record<PlatformSectionId, HTMLElement | null>>({
-    overview: null,
-    adhkar: null,
-    quran: null,
-    library: null,
-  });
 
   useEffect(() => {
     userRef.current = user;
@@ -113,31 +120,6 @@ export default function App() {
     }
   }, []);
 
-  // Track visible section in unified scrollable layout
-  useEffect(() => {
-    if (typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            const id = entry.target.id as PlatformSectionId;
-            if (SECTION_IDS.includes(id)) {
-              setActiveSection(id);
-            }
-          }
-        }
-      },
-      { rootMargin: '-22% 0px -60% 0px', threshold: 0.01 }
-    );
-
-    for (const id of SECTION_IDS) {
-      const el = sectionRefs.current[id];
-      if (el) observer.observe(el);
-    }
-
-    return () => observer.disconnect();
-  }, []);
-
   // Firebase Auth listener: auto Anonymous Auth for regular users, safe UID switching for admin
   useEffect(() => {
     let active = true;
@@ -147,7 +129,7 @@ export default function App() {
 
       if (!nextUser) {
         setIsAdmin(false);
-        if (!anonAttemptedRef.current && !manualSignOutRef.current && navigator.onLine) {
+        if (!anonAttemptedRef.current && navigator.onLine) {
           anonAttemptedRef.current = true;
           signInAsAnonymous().catch((err) => {
             if (!active) return;
@@ -157,56 +139,54 @@ export default function App() {
         return;
       }
 
-      manualSignOutRef.current = false;
       const adminFlag = await checkIsAdminUser(nextUser);
       if (!active) return;
       setIsAdmin(adminFlag);
 
+      let remote: Partial<UserProgressState> | null = null;
       if (navigator.onLine) {
         try {
-          const remote = await loadUserProgressFromFirestore(nextUser.uid);
-          if (!active) return;
-          let stateToPush: UserProgressState | null = null;
-
-          setProgress((prev) => {
-            const switchingAccounts = Boolean(prev.uid && prev.uid !== nextUser.uid);
-            if (switchingAccounts) {
-              const freshBase: UserProgressState = {
-                ...createInitialProgress(getLocalDateKey()),
-                uid: nextUser.uid,
-                displayName:
-                  nextUser.displayName || (adminFlag ? 'الأدمن' : 'مستخدم مُسلِم'),
-                theme: prev.theme,
-              };
-              return mergeRemoteAndLocalProgress(freshBase, remote);
-            }
-
-            const merged = mergeRemoteAndLocalProgress(
-              {
-                ...prev,
-                uid: nextUser.uid,
-                displayName:
-                  prev.displayName === 'مستخدم مُسلِم' && nextUser.displayName
-                    ? nextUser.displayName
-                    : prev.displayName,
-              },
-              remote
-            );
-            const remoteTotal = remote?.totalPoints ?? 0;
-            if (merged.totalPoints > remoteTotal || (!remote && merged.totalPoints > 0)) {
-              stateToPush = merged;
-            }
-            return merged;
-          });
-
-          if (stateToPush) {
-            syncUserProgressToFirestore(nextUser, stateToPush).catch(() => {
-              // Keep local state intact if Firestore rules are not published yet
-            });
-          }
+          remote = await loadUserProgressFromFirestore(nextUser.uid);
         } catch {
-          // Offline or permission fallback; local state stays intact
+          remote = null;
         }
+      }
+      if (!active) return;
+
+      let stateToPush: UserProgressState | null = null;
+      setProgress((prev) => {
+        const switchingAccounts = Boolean(prev.uid && prev.uid !== nextUser.uid);
+        if (switchingAccounts) {
+          const freshBase: UserProgressState = {
+            ...createCleanVisitorProgress(prev.theme),
+            uid: nextUser.uid,
+            displayName: nextUser.displayName || (adminFlag ? 'الأدمن' : 'مستخدم مُسلِم'),
+          };
+          return mergeRemoteAndLocalProgress(freshBase, remote);
+        }
+
+        const merged = mergeRemoteAndLocalProgress(
+          {
+            ...prev,
+            uid: nextUser.uid,
+            displayName:
+              prev.displayName === 'مستخدم مُسلِم' && nextUser.displayName
+                ? nextUser.displayName
+                : prev.displayName,
+          },
+          remote
+        );
+        const remoteTotal = remote?.totalPoints ?? 0;
+        if (merged.totalPoints > remoteTotal || (!remote && merged.totalPoints > 0)) {
+          stateToPush = merged;
+        }
+        return merged;
+      });
+
+      if (stateToPush && navigator.onLine) {
+        syncUserProgressToFirestore(nextUser, stateToPush).catch(() => {
+          // Keep local state intact if Firestore rules are not published yet
+        });
       }
     });
     return () => {
@@ -264,13 +244,27 @@ export default function App() {
     }
   };
 
-  const navigateToSection = useCallback((sectionId: PlatformSectionId) => {
-    setActiveSection(sectionId);
-    const el = sectionRefs.current[sectionId];
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const handleSelectTab = useCallback((tab: MainTab) => {
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     }
   }, []);
+
+  const handleSignOutAdmin = useCallback(async () => {
+    if (syncTimerRef.current) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    setAccountOpen(false);
+    setLastSyncMessage(null);
+    setIsAdmin(false);
+    setProgress((prev) => createCleanVisitorProgress(prev.theme));
+    handleSelectTab('wird');
+    // Allow onAuthStateChanged to smoothly re-establish a regular anonymous session
+    anonAttemptedRef.current = false;
+    await logOut();
+  }, [handleSelectTab]);
 
   const todayKey = getLocalDateKey();
   const hijriDate = getHijriDateInfo();
@@ -281,28 +275,28 @@ export default function App() {
   const hideStages = isPostRamadan && !isAdmin;
 
   const navItems: {
-    id: PlatformSectionId;
+    id: MainTab;
     label: string;
     mobileLabel: string;
     icon: ReactNode;
   }[] = [
     {
-      id: 'overview',
+      id: 'wird',
       label: hideStages ? 'الرئيسية' : 'الورد اليومي',
       mobileLabel: hideStages ? 'الرئيسية' : 'الورد',
       icon: hideStages ? <Home className="w-5 h-5" /> : <CheckSquare className="w-5 h-5" />,
-    },
-    {
-      id: 'adhkar',
-      label: 'الأذكار والسبحة',
-      mobileLabel: 'الأذكار',
-      icon: <Sparkles className="w-5 h-5" />,
     },
     {
       id: 'quran',
       label: 'المصحف الشريف',
       mobileLabel: 'المصحف',
       icon: <BookOpen className="w-5 h-5" />,
+    },
+    {
+      id: 'adhkar',
+      label: 'الأذكار والسبحة',
+      mobileLabel: 'الأذكار',
+      icon: <Sparkles className="w-5 h-5" />,
     },
     {
       id: 'library',
@@ -312,7 +306,13 @@ export default function App() {
     },
   ];
 
-  const accountButtonLabel = isAdmin ? 'الأدمن' : user?.isAnonymous ? 'المزامنة' : user ? 'حسابي' : 'الحساب';
+  const accountButtonLabel = isAdmin
+    ? 'الأدمن'
+    : user?.isAnonymous
+      ? 'المزامنة'
+      : user
+        ? 'حسابي'
+        : 'الحساب';
 
   return (
     <ErrorBoundary>
@@ -320,15 +320,15 @@ export default function App() {
         dir="rtl"
         className="min-h-screen bg-[#f7f4ed] dark:bg-[#0f1714] text-[#1c241e] dark:text-[#ece8df] flex flex-col"
       >
-        {/* Top Bar: 3 clean zones (Brand — 4 single-line anchor links — 1 primary action) */}
+        {/* Top Bar: 3 zones (Brand — 4 single-line view buttons — 1 primary action) */}
         <header className="sticky top-0 z-30 bg-[#f7f4ed]/90 dark:bg-[#0f1714]/90 backdrop-blur-md border-b border-[#e6dfd1] dark:border-[#223029]">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 md:gap-8">
             <div className="flex items-center gap-3 min-w-0 shrink-0">
               <a
-                href="#overview"
+                href="./"
                 onClick={(e) => {
                   e.preventDefault();
-                  navigateToSection('overview');
+                  handleSelectTab('wird');
                 }}
                 className="text-xl sm:text-2xl font-bold font-quran text-[#1b4332] dark:text-[#52b788] whitespace-nowrap shrink-0"
               >
@@ -347,24 +347,21 @@ export default function App() {
               className="hidden md:flex items-center gap-6 text-sm font-medium text-[#424d44] dark:text-[#a6b5ac]"
             >
               {navItems.map((item) => {
-                const isActive = activeSection === item.id;
+                const isActive = activeTab === item.id;
                 return (
-                  <a
+                  <button
                     key={item.id}
-                    href={`#${item.id}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigateToSection(item.id);
-                    }}
-                    aria-current={isActive ? 'location' : undefined}
-                    className={`min-h-[44px] inline-flex items-center px-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                    type="button"
+                    onClick={() => handleSelectTab(item.id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`min-h-[44px] px-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
                       isActive
                         ? 'text-[#1b4332] dark:text-[#52b788] border-[#1b4332] dark:border-[#52b788] font-semibold'
                         : 'border-transparent hover:text-[#1c241e] dark:hover:text-[#ece8df]'
                     }`}
                   >
                     {item.label}
-                  </a>
+                  </button>
                 );
               })}
             </nav>
@@ -397,16 +394,9 @@ export default function App() {
           </div>
         )}
 
-        {/* Unified Single-Platform Content */}
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-8 pb-24 md:pb-12 space-y-12 sm:space-y-14">
-          {/* 1. Overview / Countdown / Stages / Wird */}
-          <section
-            id="overview"
-            ref={(el) => {
-              sectionRefs.current.overview = el;
-            }}
-            className="scroll-mt-20"
-          >
+        {/* Independent Separate Page Content */}
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-8 pb-24 md:pb-10">
+          {activeTab === 'wird' && (
             <WirdSection
               progress={progress}
               effectiveStage={effectiveStage}
@@ -421,33 +411,21 @@ export default function App() {
                   toggleWirdTask(prev, taskId, points, todayKey, activePeriod)
                 )
               }
-              onNavigateSection={navigateToSection}
+              onNavigateTab={handleSelectTab}
             />
-          </section>
+          )}
 
-          {/* 2. Adhkar & Electronic Tasbih */}
-          <section
-            id="adhkar"
-            ref={(el) => {
-              sectionRefs.current.adhkar = el;
-            }}
-            aria-labelledby="section-adhkar-title"
-            className="scroll-mt-20 pt-8 sm:pt-10 border-t border-[#e6dfd1] dark:border-[#223029] space-y-5"
-          >
-            <header className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="space-y-1">
-                <h2
-                  id="section-adhkar-title"
-                  className="text-xl sm:text-2xl font-bold text-[#1c241e] dark:text-[#ece8df]"
-                >
-                  الأذكار والسبحة الإلكترونية
-                </h2>
-                <p className="text-xs sm:text-sm text-[#556157] dark:text-[#a6b5ac]">
-                  أذكار الصباح والمساء وسبحة يومية بحفظ تلقائي واحتساب فوري للنقاط
-                </p>
-              </div>
-            </header>
+          {activeTab === 'quran' && (
+            <QuranSection
+              bookmarkSurah={progress.quranBookmarkSurah}
+              bookmarkAyah={progress.quranBookmarkAyah}
+              onSaveBookmark={(surahNumber, ayahNumber) =>
+                updateProgress((prev) => saveQuranBookmark(prev, surahNumber, ayahNumber))
+              }
+            />
+          )}
 
+          {activeTab === 'adhkar' && (
             <AdhkarTasbihSection
               progress={progress}
               onIncrementDhikr={(dhikrId, repeat) =>
@@ -476,59 +454,9 @@ export default function App() {
                 updateProgress((prev) => ({ ...prev, tasbihPhraseId: phraseId }))
               }
             />
-          </section>
+          )}
 
-          {/* 3. Full Medina Mushaf */}
-          <section
-            id="quran"
-            ref={(el) => {
-              sectionRefs.current.quran = el;
-            }}
-            aria-labelledby="section-quran-title"
-            className="scroll-mt-20 pt-8 sm:pt-10 border-t border-[#e6dfd1] dark:border-[#223029] space-y-5"
-          >
-            <header className="space-y-1">
-              <h2
-                id="section-quran-title"
-                className="text-xl sm:text-2xl font-bold text-[#1c241e] dark:text-[#ece8df]"
-              >
-                المصحف الشريف
-              </h2>
-              <p className="text-xs sm:text-sm text-[#556157] dark:text-[#a6b5ac]">
-                تلاوة المصحف كاملًا بنظام الصفحات المتصلة مع حفظ تلقائي لآخر موضع قراءة بدون إنترنت
-              </p>
-            </header>
-
-            <QuranSection
-              bookmarkSurah={progress.quranBookmarkSurah}
-              bookmarkAyah={progress.quranBookmarkAyah}
-              onSaveBookmark={(surahNumber, ayahNumber) =>
-                updateProgress((prev) => saveQuranBookmark(prev, surahNumber, ayahNumber))
-              }
-            />
-          </section>
-
-          {/* 4. Hadiths & Stories of the Prophets */}
-          <section
-            id="library"
-            ref={(el) => {
-              sectionRefs.current.library = el;
-            }}
-            aria-labelledby="section-library-title"
-            className="scroll-mt-20 pt-8 sm:pt-10 border-t border-[#e6dfd1] dark:border-[#223029] space-y-5"
-          >
-            <header className="space-y-1">
-              <h2
-                id="section-library-title"
-                className="text-xl sm:text-2xl font-bold text-[#1c241e] dark:text-[#ece8df]"
-              >
-                الأحاديث وقصص الأنبياء
-              </h2>
-              <p className="text-xs sm:text-sm text-[#556157] dark:text-[#a6b5ac]">
-                مختارات من الأحاديث والقصص النبوية وسير الأنبياء مع نقاط إضافية عند إتمام القراءة
-              </p>
-            </header>
-
+          {activeTab === 'library' && (
             <LibrarySection
               progress={progress}
               onMarkRead={(kind, itemId, points) =>
@@ -537,16 +465,16 @@ export default function App() {
                 )
               }
             />
-          </section>
+          )}
         </main>
 
-        <footer className="hidden md:block border-t border-[#e6dfd1] dark:border-[#223029] bg-[#f2ede3]/70 dark:bg-[#0c1310] py-6">
+        <footer className="hidden md:block border-t border-[#e6dfd1] dark:border-[#223029] bg-[#f2ede3]/70 dark:bg-[#0c1310] py-5">
           <div className="max-w-6xl mx-auto px-6 flex items-center justify-between gap-4 text-xs text-[#556157] dark:text-[#93a499]">
             <p className="flex items-center gap-2">
               <span className="font-quran text-base font-bold text-[#1b4332] dark:text-[#52b788]">
                 مُسلِم
               </span>
-              <span>· منصة إيمانية متكاملة تعمل أولًا بدون إنترنت.</span>
+              <span>· رفيقك اليومي للذكر والقرآن، يعمل أولًا بدون إنترنت.</span>
             </p>
             <a
               href="./admin.html"
@@ -557,23 +485,20 @@ export default function App() {
           </div>
         </footer>
 
-        {/* Mobile Bottom Anchor Nav Bar (Thumb Zone) */}
+        {/* Mobile Bottom Tab Bar (Thumb Zone) */}
         <nav
           aria-label="التنقل السفلي"
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#fffdf9]/95 dark:bg-[#16211c]/95 backdrop-blur-md border-t border-[#e6dfd1] dark:border-[#25352e] pb-safe"
         >
           <div className="grid grid-cols-4 h-16 items-center">
             {navItems.map((item) => {
-              const isActive = activeSection === item.id;
+              const isActive = activeTab === item.id;
               return (
-                <a
+                <button
                   key={item.id}
-                  href={`#${item.id}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigateToSection(item.id);
-                  }}
-                  aria-current={isActive ? 'location' : undefined}
+                  type="button"
+                  onClick={() => handleSelectTab(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`min-h-[48px] flex flex-col items-center justify-center gap-1 transition-colors ${
                     isActive
                       ? 'text-[#1b4332] dark:text-[#52b788] font-semibold'
@@ -584,7 +509,7 @@ export default function App() {
                   <span className="text-[11px] leading-none whitespace-nowrap">
                     {item.mobileLabel}
                   </span>
-                </a>
+                </button>
               );
             })}
           </div>
@@ -610,18 +535,13 @@ export default function App() {
             updateProgress((prev) => ({ ...prev, displayName: name }))
           }
           onEnableAnonymousSync={async () => {
-            manualSignOutRef.current = false;
             anonAttemptedRef.current = true;
             await signInAsAnonymous();
           }}
           onAdminSignIn={async (email, password) => {
-            manualSignOutRef.current = false;
             await signInAdminWithEmail(email, password);
           }}
-          onSignOut={async () => {
-            manualSignOutRef.current = true;
-            await logOut();
-          }}
+          onSignOut={handleSignOutAdmin}
           onSyncNow={handleManualSync}
         />
       </div>

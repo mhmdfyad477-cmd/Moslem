@@ -23,7 +23,7 @@ import {
 } from '../utils/muslimLogic';
 import { SeasonCountdown } from './SeasonCountdown';
 
-export type PlatformSectionId = 'overview' | 'adhkar' | 'quran' | 'library';
+export type MainTab = 'wird' | 'quran' | 'adhkar' | 'library';
 
 interface WirdSectionProps {
   progress: UserProgressState;
@@ -33,7 +33,7 @@ interface WirdSectionProps {
   isPostRamadan: boolean;
   onSelectStage: (stage: StageId) => void;
   onToggleTask: (taskId: string, points: number) => void;
-  onNavigateSection: (sectionId: PlatformSectionId) => void;
+  onNavigateTab: (tab: MainTab) => void;
 }
 
 const STAGE_ICONS: Record<StageId, React.ReactNode> = {
@@ -50,7 +50,7 @@ export const WirdSection: React.FC<WirdSectionProps> = ({
   isPostRamadan,
   onSelectStage,
   onToggleTask,
-  onNavigateSection,
+  onNavigateTab,
 }) => {
   const [lockedNotice, setLockedNotice] = useState<string | null>(null);
 
@@ -235,9 +235,8 @@ export const WirdSection: React.FC<WirdSectionProps> = ({
                   رفيقك اليومي للذكر والقرآن طوال العام
                 </h1>
                 <p className="text-sm sm:text-base text-[#49554b] dark:text-[#b4c2b9] leading-relaxed">
-                  انقضى موسم رمضان المبارك، وتظل جميع أقسام المنصة — الأذكار والسبحة والمصحف
-                  الشريف والأحاديث وقصص الأنبياء — متاحة لك بسلاسة في صفحة واحدة متكاملة حتى
-                  يعود موسم رجب القادم.
+                  انقضى موسم رمضان المبارك، وتظل جميع أقسام التطبيق — المصحف الشريف والأذكار
+                  والسبحة والأحاديث وقصص الأنبياء — متاحة لك يوميًا حتى يعود موسم رجب القادم.
                 </p>
                 <p className="text-xs sm:text-sm text-[#6b766c] dark:text-[#8fa096] pt-1">
                   «أحبّ الأعمال إلى الله أدومها وإن قلّ» — حافظ على وردك اليومي من الذكر والتلاوة.
@@ -247,23 +246,23 @@ export const WirdSection: React.FC<WirdSectionProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3 border-t border-[#efe9dc] dark:border-[#223029]">
                 <button
                   type="button"
-                  onClick={() => onNavigateSection('adhkar')}
+                  onClick={() => onNavigateTab('quran')}
                   className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#1b4332] text-white dark:bg-[#34a874] dark:text-[#0f1714] px-4 py-2 text-xs sm:text-sm font-semibold hover:bg-[#143326] transition-colors"
                 >
-                  <Sparkles className="w-4 h-4 shrink-0" />
-                  <span>الأذكار والسبحة</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigateSection('quran')}
-                  className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] text-[#1c241e] dark:text-[#ece8df] px-4 py-2 text-xs sm:text-sm font-semibold hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25] transition-colors"
-                >
-                  <BookOpen className="w-4 h-4 shrink-0 text-[#1b4332] dark:text-[#52b788]" />
+                  <BookOpen className="w-4 h-4 shrink-0" />
                   <span>المصحف الشريف</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => onNavigateSection('library')}
+                  onClick={() => onNavigateTab('adhkar')}
+                  className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] text-[#1c241e] dark:text-[#ece8df] px-4 py-2 text-xs sm:text-sm font-semibold hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25] transition-colors"
+                >
+                  <Sparkles className="w-4 h-4 shrink-0 text-[#1b4332] dark:text-[#52b788]" />
+                  <span>الأذكار والسبحة</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('library')}
                   className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] text-[#1c241e] dark:text-[#ece8df] px-4 py-2 text-xs sm:text-sm font-semibold hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25] transition-colors"
                 >
                   <ScrollText className="w-4 h-4 shrink-0 text-[#7b6024] dark:text-[#d4af37]" />
@@ -414,7 +413,7 @@ export const WirdSection: React.FC<WirdSectionProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => onNavigateSection('library')}
+              onClick={() => onNavigateTab('library')}
               className="min-h-[44px] px-4 py-2 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] text-xs sm:text-sm font-medium text-[#1b4332] dark:text-[#52b788] hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25] transition-colors whitespace-nowrap"
             >
               نقاط الأحاديث والقصص

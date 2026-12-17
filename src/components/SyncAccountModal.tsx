@@ -302,7 +302,7 @@ export const SyncAccountModal: React.FC<SyncAccountModalProps> = ({
                   className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#b7dcc6] dark:border-[#2a543f] px-3.5 py-2 text-xs font-medium text-[#1b4332] dark:text-[#8de0b6] hover:bg-[#e1efe6] dark:hover:bg-[#1d382b]"
                 >
                   <LogOut className="w-4 h-4" />
-                  <span>خروج</span>
+                  <span>خروج الأدمن</span>
                 </button>
               </div>
             </div>

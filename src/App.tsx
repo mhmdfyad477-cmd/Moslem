@@ -16,7 +16,6 @@ import {
   formatFirebaseAuthError,
   loadUserProgressFromFirestore,
   logOut,
-  signInAdminWithEmail,
   signInAsAnonymous,
   syncUserProgressToFirestore,
 } from './firebase';
@@ -31,6 +30,7 @@ import {
   incrementTasbih,
   isPostRamadanPeriod,
   markLibraryRead,
+  normalizeContactEmail,
   resetDhikrProgress,
   resetTasbih,
   saveQuranBookmark,
@@ -177,7 +177,15 @@ export default function App() {
           remote
         );
         const remoteTotal = remote?.totalPoints ?? 0;
-        if (merged.totalPoints > remoteTotal || (!remote && merged.totalPoints > 0)) {
+        const hasNewLocalProfile =
+          (merged.contactEmail &&
+            merged.contactEmail !== normalizeContactEmail(remote?.contactEmail)) ||
+          (merged.displayName !== 'مستخدم مُسلِم' && merged.displayName !== remote?.displayName);
+        if (
+          merged.totalPoints > remoteTotal ||
+          (!remote && merged.totalPoints > 0) ||
+          hasNewLocalProfile
+        ) {
           stateToPush = merged;
         }
         return merged;
@@ -195,9 +203,9 @@ export default function App() {
     };
   }, []);
 
-  // Debounced cloud sync when signed in & online
+  // Debounced (or immediate) cloud sync when signed in & online
   const scheduleCloudSync = useCallback(
-    (nextState: UserProgressState) => {
+    (nextState: UserProgressState, delayMs = 1200) => {
       const currentUser = userRef.current;
       if (!currentUser || !isOnline) return;
       if (syncTimerRef.current) {
@@ -215,16 +223,16 @@ export default function App() {
         } finally {
           setIsSyncing(false);
         }
-      }, 1200);
+      }, delayMs);
     },
     [isOnline]
   );
 
   const updateProgress = useCallback(
-    (updater: (prev: UserProgressState) => UserProgressState) => {
+    (updater: (prev: UserProgressState) => UserProgressState, delayMs = 1200) => {
       setProgress((prev) => {
         const next = updater(prev);
-        scheduleCloudSync(next);
+        scheduleCloudSync(next, delayMs);
         return next;
       });
     },
@@ -476,12 +484,14 @@ export default function App() {
               </span>
               <span>· رفيقك اليومي للذكر والقرآن، يعمل أولًا بدون إنترنت.</span>
             </p>
-            <a
-              href="./admin.html"
-              className="hover:text-[#1b4332] dark:hover:text-[#52b788] transition-colors"
-            >
-              لوحة الأدمن
-            </a>
+            {isAdmin && (
+              <a
+                href="./admin.html"
+                className="hover:text-[#1b4332] dark:hover:text-[#52b788] transition-colors"
+              >
+                لوحة الأدمن
+              </a>
+            )}
           </div>
         </footer>
 
@@ -525,21 +535,19 @@ export default function App() {
           lastSyncMessage={lastSyncMessage}
           theme={progress.theme}
           displayName={progress.displayName}
+          contactEmail={progress.contactEmail}
           onToggleTheme={() =>
             updateProgress((prev) => ({
               ...prev,
               theme: prev.theme === 'dark' ? 'light' : 'dark',
             }))
           }
-          onUpdateDisplayName={(name) =>
-            updateProgress((prev) => ({ ...prev, displayName: name }))
+          onSaveProfile={(name, contactEmail) =>
+            updateProgress((prev) => ({ ...prev, displayName: name, contactEmail }), 0)
           }
           onEnableAnonymousSync={async () => {
             anonAttemptedRef.current = true;
             await signInAsAnonymous();
-          }}
-          onAdminSignIn={async (email, password) => {
-            await signInAdminWithEmail(email, password);
           }}
           onSignOut={handleSignOutAdmin}
           onSyncNow={handleManualSync}

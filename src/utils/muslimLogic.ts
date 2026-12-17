@@ -12,6 +12,7 @@ export interface WirdTask {
 export interface UserProgressState {
   uid: string;
   displayName: string;
+  contactEmail: string;
   stage: StageId;
   streak: number;
   lastActiveDate: string;
@@ -40,6 +41,7 @@ export interface UserProgressState {
 export interface LeaderboardEntry {
   uid: string;
   displayName: string;
+  contactEmail?: string;
   stage: StageId;
   streak: number;
   wirdPoints: number;
@@ -80,6 +82,7 @@ export function createInitialProgress(todayKey: string = getLocalDateKey()): Use
   return {
     uid: '',
     displayName: 'مستخدم مُسلِم',
+    contactEmail: '',
     stage: 'rajab',
     streak: 0,
     lastActiveDate: '',
@@ -747,6 +750,22 @@ export function normalizeArabic(text: string): string {
     .replace(/ى/g, 'ي')
     .trim()
     .toLowerCase();
+}
+
+const CONTACT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function isValidContactEmail(email: string): boolean {
+  const trimmed = email.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 120) return false;
+  return CONTACT_EMAIL_REGEX.test(trimmed);
+}
+
+export function normalizeContactEmail(email: unknown): string {
+  if (typeof email !== 'string') return '';
+  const trimmed = email.trim().toLowerCase();
+  if (!trimmed || trimmed.length > 120) return '';
+  return CONTACT_EMAIL_REGEX.test(trimmed) ? trimmed : '';
 }
 
 export interface MushafSourceSurah {

@@ -27,6 +27,7 @@ import {
 import {
   computeTotalPoints,
   normalizeArabic,
+  normalizeContactEmail,
   sortTopTenByCategory,
   type LeaderboardCategory,
   type LeaderboardEntry,
@@ -120,6 +121,7 @@ async function fetchAllRegisteredUsers(): Promise<LeaderboardEntry[]> {
     return {
       uid: docSnap.id,
       displayName: rawName || 'مستخدم مُسلِم',
+      contactEmail: normalizeContactEmail(data.contactEmail),
       stage: data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
       streak: toSafeNumber(data.streak),
       wirdPoints,
@@ -275,13 +277,28 @@ export default function AdminApp() {
     [sortedAllUsers]
   );
 
+  const getExportContactEmail = useCallback(
+    (entry: LeaderboardEntry): string => {
+      const direct = entry.contactEmail?.trim();
+      if (direct) return direct;
+      const revealed = revealedEmails[entry.uid];
+      if (!revealed || revealed === 'غير متوفر' || revealed === 'تعذر الجلب') return '';
+      return revealed;
+    },
+    [revealedEmails]
+  );
+
   const filteredAllUsers = useMemo(() => {
     const normalizedQuery = normalizeArabic(userSearch);
-    if (!normalizedQuery) return sortedAllUsers;
-    return sortedAllUsers.filter((entry) =>
-      normalizeArabic(entry.displayName).includes(normalizedQuery)
-    );
-  }, [sortedAllUsers, userSearch]);
+    const rawLower = userSearch.trim().toLowerCase();
+    if (!normalizedQuery && !rawLower) return sortedAllUsers;
+    return sortedAllUsers.filter((entry) => {
+      const matchesName = normalizeArabic(entry.displayName).includes(normalizedQuery);
+      const email = getExportContactEmail(entry).toLowerCase();
+      const matchesEmail = Boolean(rawLower) && email.includes(rawLower);
+      return matchesName || matchesEmail;
+    });
+  }, [sortedAllUsers, userSearch, getExportContactEmail]);
 
   const activeCategoryLabel =
     PERIOD_TABS.find((t) => t.id === category)?.label ??
@@ -302,7 +319,7 @@ export default function AdminApp() {
       'الانتظام_أيام',
       'المرحلة',
       'آخر_نشاط',
-      'البريد',
+      'بريد_التواصل',
     ];
     const rows = rowsToExport.map((e, idx) => [
       csvCell(idx + 1),
@@ -317,7 +334,7 @@ export default function AdminApp() {
       csvCell(e.streak),
       csvCell(STAGE_LABELS[e.stage]),
       csvCell(e.lastActiveDate || ''),
-      csvCell(revealedEmails[e.uid] || ''),
+      csvCell(getExportContactEmail(e)),
     ]);
     const csv = '\uFEFF' + [header.map(csvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -683,7 +700,9 @@ export default function AdminApp() {
                               الانتظام
                             </th>
                             <th className="py-3.5 px-3 font-semibold whitespace-nowrap">المرحلة</th>
-                            <th className="py-3.5 px-3 font-semibold whitespace-nowrap">التواصل</th>
+                            <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
+                              بريد التواصل
+                            </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#efe9dc] dark:divide-[#223029] text-sm">
@@ -743,8 +762,18 @@ export default function AdminApp() {
                                 {STAGE_LABELS[entry.stage]}
                               </td>
                               <td className="py-3.5 px-3 whitespace-nowrap">
-                                {revealedEmails[entry.uid] ? (
-                                  <span className="text-xs text-[#556157] dark:text-[#a6b5ac]">
+                                {entry.contactEmail ? (
+                                  <span
+                                    dir="ltr"
+                                    className="inline-block text-xs text-[#1c241e] dark:text-[#ece8df] select-all"
+                                  >
+                                    {entry.contactEmail}
+                                  </span>
+                                ) : revealedEmails[entry.uid] ? (
+                                  <span
+                                    dir={revealedEmails[entry.uid].includes('@') ? 'ltr' : 'rtl'}
+                                    className="inline-block text-xs text-[#556157] dark:text-[#a6b5ac] select-all"
+                                  >
                                     {revealedEmails[entry.uid]}
                                   </span>
                                 ) : (
@@ -794,9 +823,9 @@ export default function AdminApp() {
                             type="search"
                             value={userSearch}
                             onChange={(e) => setUserSearch(e.target.value)}
-                            aria-label="البحث في جميع المستخدمين"
-                            placeholder="ابحث باسم المستخدم..."
-                            className="w-full sm:w-60 min-h-[42px] rounded-xl bg-[#f7f4ed] dark:bg-[#0f1714] border border-[#e0d8c8] dark:border-[#25352e] pr-9 pl-3 text-xs sm:text-sm text-[#1c241e] dark:text-[#ece8df] focus:outline-none focus:ring-2 focus:ring-[#1b4332]"
+                            aria-label="البحث في جميع المستخدمين بالاسم أو البريد"
+                            placeholder="ابحث بالاسم أو البريد..."
+                            className="w-full sm:w-64 min-h-[42px] rounded-xl bg-[#f7f4ed] dark:bg-[#0f1714] border border-[#e0d8c8] dark:border-[#25352e] pr-9 pl-3 text-xs sm:text-sm text-[#1c241e] dark:text-[#ece8df] focus:outline-none focus:ring-2 focus:ring-[#1b4332]"
                           />
                         </div>
                         <button
@@ -861,7 +890,7 @@ export default function AdminApp() {
                                 آخر نشاط
                               </th>
                               <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
-                                التواصل
+                                بريد التواصل
                               </th>
                             </tr>
                           </thead>
@@ -907,8 +936,18 @@ export default function AdminApp() {
                                   {entry.lastActiveDate || '—'}
                                 </td>
                                 <td className="py-3 px-3 whitespace-nowrap">
-                                  {revealedEmails[entry.uid] ? (
-                                    <span className="text-xs text-[#556157] dark:text-[#a6b5ac]">
+                                  {entry.contactEmail ? (
+                                    <span
+                                      dir="ltr"
+                                      className="inline-block text-xs text-[#1c241e] dark:text-[#ece8df] select-all"
+                                    >
+                                      {entry.contactEmail}
+                                    </span>
+                                  ) : revealedEmails[entry.uid] ? (
+                                    <span
+                                      dir={revealedEmails[entry.uid].includes('@') ? 'ltr' : 'rtl'}
+                                      className="inline-block text-xs text-[#556157] dark:text-[#a6b5ac] select-all"
+                                    >
                                       {revealedEmails[entry.uid]}
                                     </span>
                                   ) : (

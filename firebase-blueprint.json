@@ -18,6 +18,11 @@
           "minLength": 1,
           "maxLength": 80
         },
+        "contactEmail": {
+          "type": "string",
+          "description": "Optional contact-only email entered by the user; never grants authentication or admin privileges",
+          "maxLength": 120
+        },
         "stage": {
           "type": "string",
           "description": "Current spiritual season stage",

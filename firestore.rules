@@ -45,7 +45,7 @@ service cloud.firestore {
         'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'uid', 'displayName', 'stage', 'streak', 'lastActiveDate',
+        'uid', 'displayName', 'contactEmail', 'stage', 'streak', 'lastActiveDate',
         'wirdPoints', 'hadithPoints', 'storiesPoints', 'adhkarPoints', 'tasbihPoints',
         'rajabShabanPoints', 'ramadanPoints', 'totalPoints',
         'completedWirdIds', 'completedHadithIds', 'completedStoryIds',
@@ -54,6 +54,11 @@ service cloud.firestore {
       ]) &&
       data.uid is string && data.uid == userId && isValidId(data.uid) &&
       data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+      (!('contactEmail' in data) || (
+        data.contactEmail is string &&
+        data.contactEmail.size() <= 120 &&
+        data.contactEmail.matches('^(|[^\\s@]+@[^\\s@]+\\.[^\\s@]+)$')
+      )) &&
       data.stage is string && data.stage in ['rajab', 'shaban', 'ramadan'] &&
       data.streak is int && data.streak >= 0 && data.streak <= 10000 &&
       data.lastActiveDate is string && data.lastActiveDate.size() <= 20 && data.lastActiveDate.matches('^(|\\d{4}-\\d{2}-\\d{2})$') &&
@@ -115,7 +120,7 @@ service cloud.firestore {
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'stage', 'streak', 'lastActiveDate',
+              'displayName', 'contactEmail', 'stage', 'streak', 'lastActiveDate',
               'wirdPoints', 'hadithPoints', 'storiesPoints', 'adhkarPoints', 'tasbihPoints',
               'rajabShabanPoints', 'ramadanPoints', 'totalPoints',
               'completedWirdIds', 'completedHadithIds', 'completedStoryIds',

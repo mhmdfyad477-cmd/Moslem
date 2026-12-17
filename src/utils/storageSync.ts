@@ -5,6 +5,7 @@ import {
   evaluateDailyReset,
   getHijriDateInfo,
   getLocalDateKey,
+  normalizeContactEmail,
   type StageId,
   type UserProgressState,
 } from './muslimLogic';
@@ -85,6 +86,7 @@ export function loadLocalProgress(): UserProgressState {
         typeof parsed.displayName === 'string' && parsed.displayName.trim()
           ? parsed.displayName
           : fallback.displayName,
+      contactEmail: normalizeContactEmail(parsed.contactEmail),
       stage: safeStage(parsed.stage, fallback.stage),
       streak: safeInt(parsed.streak, 0),
       lastActiveDate: typeof parsed.lastActiveDate === 'string' ? parsed.lastActiveDate : '',
@@ -193,6 +195,8 @@ export function mergeRemoteAndLocalProgress(
       remote.displayName && remote.displayName !== 'مستخدم مُسلِم'
         ? remote.displayName
         : local.displayName || remote.displayName || 'مستخدم مُسلِم',
+    contactEmail:
+      normalizeContactEmail(remote.contactEmail) || normalizeContactEmail(local.contactEmail),
     stage: safeStage(remote.stage, local.stage),
     streak: Math.max(local.streak, remote.streak ?? 0),
     lastActiveDate:

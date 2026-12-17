@@ -18,8 +18,10 @@ import {
   incrementTasbih,
   isPostRamadanPeriod,
   isStageUnlocked,
+  isValidContactEmail,
   markLibraryRead,
   normalizeArabic,
+  normalizeContactEmail,
   resetDhikrProgress,
   resetTasbih,
   saveQuranBookmark,
@@ -372,4 +374,23 @@ test('buildMushafPages groups connected ayahs per Mushaf page and locates bookma
   assert.equal(pages[2].segments[0].showBasmalah, true);
   assert.equal(pages[2].segments[1].showBasmalah, true);
   assert.equal(findPageForAyah(pages, 113, 1), 604);
+});
+
+test('contactEmail defaults empty and validates/normalizes safely without accepting invalid inputs', () => {
+  const initial = createInitialProgress('2026-12-17');
+  assert.equal(initial.contactEmail, '');
+
+  assert.equal(isValidContactEmail(''), true);
+  assert.equal(isValidContactEmail('   '), true);
+  assert.equal(isValidContactEmail('Ahmed@Example.com'), true);
+  assert.equal(isValidContactEmail('user.name+tag@sub.domain.org'), true);
+  assert.equal(isValidContactEmail('not-an-email'), false);
+  assert.equal(isValidContactEmail('missing@tld'), false);
+  assert.equal(isValidContactEmail('has space@example.com'), false);
+  assert.equal(isValidContactEmail(`${'a'.repeat(115)}@ex.com`), false);
+
+  assert.equal(normalizeContactEmail('  Ahmed@Example.COM  '), 'ahmed@example.com');
+  assert.equal(normalizeContactEmail('invalid'), '');
+  assert.equal(normalizeContactEmail(null), '');
+  assert.equal(normalizeContactEmail(123), '');
 });

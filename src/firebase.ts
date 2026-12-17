@@ -23,6 +23,7 @@ import {
 import {
   clampSeasonalPoints,
   computeTotalPoints,
+  normalizeContactEmail,
   type LeaderboardCategory,
   type LeaderboardEntry,
   type StageId,
@@ -244,26 +245,33 @@ export async function syncUserProgressToFirestore(
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
   const payload = buildSanitizedPayload(user, state);
+  const contactEmail = normalizeContactEmail(state.contactEmail);
 
   let existsSnap = false;
+  let existingHasContactEmail = false;
   try {
     const snap = await getDoc(userRef);
     existsSnap = snap.exists();
+    existingHasContactEmail = existsSnap && typeof snap.data()?.contactEmail === 'string';
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, userPath);
   }
+
+  // Only include contactEmail when populated or clearing a previously stored field
+  const writePayload =
+    contactEmail || existingHasContactEmail ? { ...payload, contactEmail } : payload;
 
   try {
     if (!existsSnap) {
       await setDoc(userRef, {
         uid: user.uid,
-        ...payload,
+        ...writePayload,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(userRef, {
-        ...payload,
+        ...writePayload,
         updatedAt: serverTimestamp(),
       });
     }
@@ -337,6 +345,7 @@ export async function loadUserProgressFromFirestore(
     return {
       uid: String(data.uid || uid),
       displayName: typeof data.displayName === 'string' ? data.displayName : 'مستخدم مُسلِم',
+      contactEmail: normalizeContactEmail(data.contactEmail),
       stage: data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
       streak: typeof data.streak === 'number' ? data.streak : 0,
       lastActiveDate: typeof data.lastActiveDate === 'string' ? data.lastActiveDate : '',
@@ -386,6 +395,7 @@ export async function fetchTopUsersByCategory(
       return {
         uid: d.id,
         displayName: typeof data.displayName === 'string' ? data.displayName : 'مستخدم مُسلِم',
+        contactEmail: normalizeContactEmail(data.contactEmail),
         stage: data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
         streak: typeof data.streak === 'number' ? data.streak : 0,
         wirdPoints: typeof data.wirdPoints === 'number' ? data.wirdPoints : 0,

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { collection, getDocs } from 'firebase/firestore';
 import {
   ArrowRight,
   Award,
@@ -9,19 +10,23 @@ import {
   LogOut,
   Mail,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  Users,
 } from 'lucide-react';
 import {
   auth,
   checkIsAdminUser,
-  fetchTopUsersByCategory,
+  db,
   fetchWinnerContactEmail,
   formatFirebaseAuthError,
   logOut,
   signInAdminWithEmail,
 } from './firebase';
 import {
+  computeTotalPoints,
+  normalizeArabic,
   sortTopTenByCategory,
   type LeaderboardCategory,
   type LeaderboardEntry,
@@ -49,6 +54,87 @@ const SECONDARY_SORTS: { id: LeaderboardCategory; label: string }[] = [
   { id: 'streak', label: 'أطول انتظام' },
 ];
 
+function toSafeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function getCategoryMetric(entry: LeaderboardEntry, category: LeaderboardCategory): number {
+  switch (category) {
+    case 'rajab_shaban':
+      return entry.rajabShabanPoints ?? 0;
+    case 'ramadan':
+      return entry.ramadanPoints ?? 0;
+    case 'wird':
+      return entry.wirdPoints;
+    case 'hadith':
+      return entry.hadithPoints;
+    case 'stories':
+      return entry.storiesPoints;
+    case 'streak':
+      return entry.streak;
+    case 'total':
+    default:
+      return entry.totalPoints;
+  }
+}
+
+function sortAllUsersByCategory(
+  entries: LeaderboardEntry[],
+  category: LeaderboardCategory
+): LeaderboardEntry[] {
+  return [...entries].sort((a, b) => {
+    const diff = getCategoryMetric(b, category) - getCategoryMetric(a, category);
+    if (diff !== 0) return diff;
+    const streakDiff = b.streak - a.streak;
+    if (streakDiff !== 0) return streakDiff;
+    return b.totalPoints - a.totalPoints;
+  });
+}
+
+/**
+ * Fetches every document in `users` without `orderBy` or `limit` so Firestore
+ * never omits legacy documents missing optional seasonal point fields and the
+ * admin can inspect both the top 10 and the complete user directory.
+ */
+async function fetchAllRegisteredUsers(): Promise<LeaderboardEntry[]> {
+  const snap = await getDocs(collection(db, 'users'));
+  return snap.docs.map((docSnap) => {
+    const data = docSnap.data();
+    const rawName = typeof data.displayName === 'string' ? data.displayName.trim() : '';
+    const wirdPoints = toSafeNumber(data.wirdPoints);
+    const hadithPoints = toSafeNumber(data.hadithPoints);
+    const storiesPoints = toSafeNumber(data.storiesPoints);
+    const adhkarPoints = toSafeNumber(data.adhkarPoints);
+    const tasbihPoints = toSafeNumber(data.tasbihPoints);
+    const totalPoints =
+      typeof data.totalPoints === 'number' && Number.isFinite(data.totalPoints)
+        ? data.totalPoints
+        : computeTotalPoints({
+            wirdPoints,
+            hadithPoints,
+            storiesPoints,
+            adhkarPoints,
+            tasbihPoints,
+          });
+
+    return {
+      uid: docSnap.id,
+      displayName: rawName || 'مستخدم مُسلِم',
+      stage: data.stage === 'shaban' || data.stage === 'ramadan' ? data.stage : 'rajab',
+      streak: toSafeNumber(data.streak),
+      wirdPoints,
+      hadithPoints,
+      storiesPoints,
+      adhkarPoints,
+      tasbihPoints,
+      rajabShabanPoints: toSafeNumber(data.rajabShabanPoints),
+      ramadanPoints: toSafeNumber(data.ramadanPoints),
+      totalPoints,
+      lastActiveDate: typeof data.lastActiveDate === 'string' ? data.lastActiveDate : '',
+    };
+  });
+}
+
 function csvCell(value: string | number): string {
   const str = String(value ?? '');
   const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
@@ -60,7 +146,8 @@ export default function AdminApp() {
   const [authReady, setAuthReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [category, setCategory] = useState<LeaderboardCategory>('total');
-  const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
+  const [allEntries, setAllEntries] = useState<LeaderboardEntry[]>([]);
+  const [userSearch, setUserSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [revealedEmails, setRevealedEmails] = useState<Record<string, string>>({});
@@ -77,36 +164,40 @@ export default function AdminApp() {
       if (nextUser && !nextUser.isAnonymous) {
         const adminOk = await checkIsAdminUser(nextUser);
         setIsAdmin(adminOk);
+        if (!adminOk) {
+          setAllEntries([]);
+          setUserSearch('');
+        }
       } else {
         setIsAdmin(false);
+        setAllEntries([]);
+        setUserSearch('');
+        setRevealedEmails({});
       }
       setAuthReady(true);
     });
     return unsub;
   }, []);
 
-  const loadLeaderboard = useCallback(
-    async (selectedCategory: LeaderboardCategory) => {
-      if (!authReady || !user || !isAdmin) return;
-      setLoading(true);
-      setErrorMsg(null);
-      try {
-        const rows = await fetchTopUsersByCategory(selectedCategory);
-        setEntries(sortTopTenByCategory(rows, selectedCategory));
-      } catch {
-        setErrorMsg(
-          'تعذر تحميل قائمة الترتيب من Firestore. تأكد من نشر قواعد الأمان (firestore.rules) وإدراج بريد الأدمن واتصال الشبكة.'
-        );
-      } finally {
-        setLoading(false);
-      }
-    },
-    [authReady, user, isAdmin]
-  );
+  const loadUsers = useCallback(async () => {
+    if (!authReady || !user || !isAdmin) return;
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const rows = await fetchAllRegisteredUsers();
+      setAllEntries(rows);
+    } catch {
+      setErrorMsg(
+        'تعذر تحميل بيانات المستخدمين من Firestore. تأكد من نشر قواعد الأمان (firestore.rules) وإدراج بريد الأدمن واتصال الشبكة.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [authReady, user, isAdmin]);
 
   useEffect(() => {
-    void loadLeaderboard(category);
-  }, [category, loadLeaderboard]);
+    void loadUsers();
+  }, [loadUsers]);
 
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,7 +260,35 @@ export default function AdminApp() {
     }
   };
 
-  const handleExportCsv = () => {
+  const sortedAllUsers = useMemo(
+    () => sortAllUsersByCategory(allEntries, category),
+    [allEntries, category]
+  );
+
+  const topEntries = useMemo(
+    () => sortTopTenByCategory(allEntries, category),
+    [allEntries, category]
+  );
+
+  const rankByUid = useMemo(
+    () => new Map(sortedAllUsers.map((entry, idx) => [entry.uid, idx + 1])),
+    [sortedAllUsers]
+  );
+
+  const filteredAllUsers = useMemo(() => {
+    const normalizedQuery = normalizeArabic(userSearch);
+    if (!normalizedQuery) return sortedAllUsers;
+    return sortedAllUsers.filter((entry) =>
+      normalizeArabic(entry.displayName).includes(normalizedQuery)
+    );
+  }, [sortedAllUsers, userSearch]);
+
+  const activeCategoryLabel =
+    PERIOD_TABS.find((t) => t.id === category)?.label ??
+    SECONDARY_SORTS.find((s) => s.id === category)?.label ??
+    'الإجمالي';
+
+  const exportEntriesToCsv = (rowsToExport: LeaderboardEntry[], filename: string) => {
     const header = [
       'الترتيب',
       'الاسم',
@@ -182,9 +301,10 @@ export default function AdminApp() {
       'الإجمالي',
       'الانتظام_أيام',
       'المرحلة',
+      'آخر_نشاط',
       'البريد',
     ];
-    const rows = entries.map((e, idx) => [
+    const rows = rowsToExport.map((e, idx) => [
       csvCell(idx + 1),
       csvCell(e.displayName || ''),
       csvCell(e.rajabShabanPoints ?? 0),
@@ -196,6 +316,7 @@ export default function AdminApp() {
       csvCell(e.totalPoints),
       csvCell(e.streak),
       csvCell(STAGE_LABELS[e.stage]),
+      csvCell(e.lastActiveDate || ''),
       csvCell(revealedEmails[e.uid] || ''),
     ]);
     const csv = '\uFEFF' + [header.map(csvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -203,7 +324,7 @@ export default function AdminApp() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `muslim-top10-${category}.csv`;
+    link.download = filename;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -267,11 +388,11 @@ export default function AdminApp() {
                 توزيع الهدايا · وصول مقصور على الأدمن
               </p>
               <h1 className="text-2xl sm:text-3xl font-bold text-[#1c241e] dark:text-[#ece8df] text-balance">
-                أعلى 10 منتظمين حسب الفترة والفئة
+                المتصدرون وسجل جميع المستخدمين
               </h1>
               <p className="text-sm text-[#556157] dark:text-[#a6b5ac] text-balance">
-                استعرض ترتيب أعلى 10 مستخدمين لفترة رجب + شعبان، أو رمضان، أو الإجمالي الكلي، مع
-                إمكانية تصدير القائمة كملف CSV.
+                استعرض المتصدرين حسب الفترة المختارة (بحد أقصى 10 حتى لو كان العدد أقل)، إلى جانب
+                جدول كامل لجميع المستخدمين المسجلين ونقاطهم في رجب + شعبان، ورمضان، والإجمالي.
               </p>
             </div>
 
@@ -279,21 +400,21 @@ export default function AdminApp() {
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => void loadLeaderboard(category)}
+                  onClick={() => void loadUsers()}
                   disabled={loading}
                   className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] px-4 py-2 text-xs sm:text-sm font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25]"
                 >
                   <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
                   <span>تحديث</span>
                 </button>
-                {entries.length > 0 && (
+                {topEntries.length > 0 && (
                   <button
                     type="button"
-                    onClick={handleExportCsv}
+                    onClick={() => exportEntriesToCsv(topEntries, `muslim-top10-${category}.csv`)}
                     className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#1b4332] text-white dark:bg-[#34a874] dark:text-[#0f1714] px-4 py-2 text-xs sm:text-sm font-medium hover:bg-[#143326]"
                   >
                     <Download className="w-4 h-4" />
-                    <span>تصدير CSV</span>
+                    <span>تصدير المتصدرين CSV</span>
                   </button>
                 )}
               </div>
@@ -481,145 +602,334 @@ export default function AdminApp() {
               )}
 
               {loading ? (
-                <div className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] p-10 text-center text-sm text-[#556157]">
-                  جاري تحميل أعلى 10 مستخدمين...
+                <div className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] p-10 text-center text-sm text-[#556157] dark:text-[#a6b5ac]">
+                  جاري تحميل بيانات المستخدمين...
                 </div>
-              ) : entries.length === 0 ? (
+              ) : allEntries.length === 0 ? (
                 <div className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] p-10 text-center space-y-2">
                   <Award className="w-8 h-8 mx-auto text-[#a67c2e]" />
                   <p className="text-base font-bold">لا توجد بيانات مستخدمين متزامنة بعد</p>
                   <p className="text-sm text-[#556157] dark:text-[#a6b5ac]">
-                    عندما يستخدم المشاركون التطبيق وتتم مزامنة نقاطهم، سيظهر أعلى 10 منتظمين هنا
-                    تلقائيًا.
+                    عندما يستخدم المشاركون التطبيق وتتم مزامنة نقاطهم، ستظهر قائمة المتصدرين وسجل
+                    جميع المستخدمين هنا تلقائيًا.
                   </p>
                 </div>
               ) : (
-                <div className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-right border-collapse">
-                      <thead>
-                        <tr className="border-b border-[#efe9dc] dark:border-[#223029] text-xs text-[#556157] dark:text-[#a6b5ac] bg-[#f7f4ed]/70 dark:bg-[#0f1714]/60">
-                          <th className="py-3.5 px-3 font-semibold whitespace-nowrap">الترتيب</th>
-                          <th className="py-3.5 px-3 font-semibold whitespace-nowrap">المتسابق</th>
-                          <th
-                            className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('rajab_shaban')}`}
-                          >
-                            رجب + شعبان
-                          </th>
-                          <th
-                            className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('ramadan')}`}
-                          >
-                            رمضان
-                          </th>
-                          <th
-                            className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('wird')}`}
-                          >
-                            الورد
-                          </th>
-                          <th
-                            className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('hadith')}`}
-                          >
-                            الأحاديث
-                          </th>
-                          <th
-                            className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('stories')}`}
-                          >
-                            القصص
-                          </th>
-                          <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
-                            الأذكار والسبحة
-                          </th>
-                          <th
-                            className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('total')}`}
-                          >
-                            الإجمالي
-                          </th>
-                          <th
-                            className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('streak')}`}
-                          >
-                            الانتظام
-                          </th>
-                          <th className="py-3.5 px-3 font-semibold whitespace-nowrap">المرحلة</th>
-                          <th className="py-3.5 px-3 font-semibold whitespace-nowrap">التواصل</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#efe9dc] dark:divide-[#223029] text-sm">
-                        {entries.map((entry, idx) => (
-                          <tr
-                            key={entry.uid}
-                            className="hover:bg-[#f7f4ed]/60 dark:hover:bg-[#1b2922]/60 transition-colors"
-                          >
-                            <td className="py-3.5 px-3 tabular-nums font-bold text-[#7b6024] dark:text-[#d4af37]">
-                              #{idx + 1}
-                            </td>
-                            <td className="py-3.5 px-3 font-semibold text-[#1c241e] dark:text-[#ece8df] whitespace-nowrap">
-                              {entry.displayName}
-                            </td>
-                            <td
-                              className={`py-3.5 px-3 tabular-nums font-semibold ${activeColClass('rajab_shaban')}`}
+                <div className="space-y-6">
+                  {/* Top Leaderboard (up to 10, displays any available count including 1) */}
+                  <section
+                    data-testid="admin-top-leaderboard"
+                    className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] overflow-hidden"
+                  >
+                    <div className="px-5 py-4 sm:px-6 border-b border-[#efe9dc] dark:border-[#223029] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="h-9 w-9 rounded-xl bg-[#efe9dc] dark:bg-[#223029] flex items-center justify-center text-[#7b6024] dark:text-[#d4af37] shrink-0">
+                          <Award className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h2 className="text-base sm:text-lg font-bold text-[#1c241e] dark:text-[#ece8df]">
+                            المتصدرون — {activeCategoryLabel}
+                          </h2>
+                          <p className="text-xs text-[#556157] dark:text-[#a6b5ac]">
+                            بحد أقصى 10 منتظمين · يعرض {topEntries.length} من أصل{' '}
+                            {allEntries.length}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-right border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#efe9dc] dark:border-[#223029] text-xs text-[#556157] dark:text-[#a6b5ac] bg-[#f7f4ed]/70 dark:bg-[#0f1714]/60">
+                            <th className="py-3.5 px-3 font-semibold whitespace-nowrap">الترتيب</th>
+                            <th className="py-3.5 px-3 font-semibold whitespace-nowrap">المتسابق</th>
+                            <th
+                              className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('rajab_shaban')}`}
                             >
-                              {entry.rajabShabanPoints ?? 0}
-                            </td>
-                            <td
-                              className={`py-3.5 px-3 tabular-nums font-semibold ${activeColClass('ramadan')}`}
+                              رجب + شعبان
+                            </th>
+                            <th
+                              className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('ramadan')}`}
                             >
-                              {entry.ramadanPoints ?? 0}
-                            </td>
-                            <td
-                              className={`py-3.5 px-3 tabular-nums ${activeColClass('wird')}`}
+                              رمضان
+                            </th>
+                            <th
+                              className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('wird')}`}
                             >
-                              {entry.wirdPoints}
-                            </td>
-                            <td
-                              className={`py-3.5 px-3 tabular-nums ${activeColClass('hadith')}`}
+                              الورد
+                            </th>
+                            <th
+                              className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('hadith')}`}
                             >
-                              {entry.hadithPoints}
-                            </td>
-                            <td
-                              className={`py-3.5 px-3 tabular-nums ${activeColClass('stories')}`}
+                              الأحاديث
+                            </th>
+                            <th
+                              className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('stories')}`}
                             >
-                              {entry.storiesPoints}
-                            </td>
-                            <td className="py-3.5 px-3 tabular-nums">
-                              {(entry.adhkarPoints ?? 0) + (entry.tasbihPoints ?? 0)}
-                            </td>
-                            <td
-                              className={`py-3.5 px-3 tabular-nums font-bold ${activeColClass('total')}`}
+                              القصص
+                            </th>
+                            <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
+                              الأذكار والسبحة
+                            </th>
+                            <th
+                              className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('total')}`}
                             >
-                              {entry.totalPoints}
-                            </td>
-                            <td
-                              className={`py-3.5 px-3 tabular-nums whitespace-nowrap ${activeColClass('streak')}`}
+                              الإجمالي
+                            </th>
+                            <th
+                              className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('streak')}`}
                             >
-                              <span className="inline-flex items-center gap-1 font-semibold">
-                                <Flame className="w-3.5 h-3.5 text-[#a67c2e]" />
-                                {entry.streak} يوم
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-3 text-xs text-[#556157] dark:text-[#a6b5ac] whitespace-nowrap">
-                              {STAGE_LABELS[entry.stage]}
-                            </td>
-                            <td className="py-3.5 px-3 whitespace-nowrap">
-                              {revealedEmails[entry.uid] ? (
-                                <span className="text-xs text-[#556157] dark:text-[#a6b5ac]">
-                                  {revealedEmails[entry.uid]}
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleRevealEmail(entry.uid)}
-                                  className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#d6cdbc] dark:border-[#2c4037] px-2.5 py-1 text-xs font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25]"
-                                >
-                                  <Mail className="w-3.5 h-3.5" />
-                                  <span>عرض البريد</span>
-                                </button>
-                              )}
-                            </td>
+                              الانتظام
+                            </th>
+                            <th className="py-3.5 px-3 font-semibold whitespace-nowrap">المرحلة</th>
+                            <th className="py-3.5 px-3 font-semibold whitespace-nowrap">التواصل</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody className="divide-y divide-[#efe9dc] dark:divide-[#223029] text-sm">
+                          {topEntries.map((entry, idx) => (
+                            <tr
+                              key={entry.uid}
+                              className="hover:bg-[#f7f4ed]/60 dark:hover:bg-[#1b2922]/60 transition-colors"
+                            >
+                              <td className="py-3.5 px-3 tabular-nums font-bold text-[#7b6024] dark:text-[#d4af37]">
+                                #{idx + 1}
+                              </td>
+                              <td className="py-3.5 px-3 font-semibold text-[#1c241e] dark:text-[#ece8df] whitespace-nowrap">
+                                {entry.displayName}
+                              </td>
+                              <td
+                                className={`py-3.5 px-3 tabular-nums font-semibold ${activeColClass('rajab_shaban')}`}
+                              >
+                                {entry.rajabShabanPoints ?? 0}
+                              </td>
+                              <td
+                                className={`py-3.5 px-3 tabular-nums font-semibold ${activeColClass('ramadan')}`}
+                              >
+                                {entry.ramadanPoints ?? 0}
+                              </td>
+                              <td
+                                className={`py-3.5 px-3 tabular-nums ${activeColClass('wird')}`}
+                              >
+                                {entry.wirdPoints}
+                              </td>
+                              <td
+                                className={`py-3.5 px-3 tabular-nums ${activeColClass('hadith')}`}
+                              >
+                                {entry.hadithPoints}
+                              </td>
+                              <td
+                                className={`py-3.5 px-3 tabular-nums ${activeColClass('stories')}`}
+                              >
+                                {entry.storiesPoints}
+                              </td>
+                              <td className="py-3.5 px-3 tabular-nums">
+                                {(entry.adhkarPoints ?? 0) + (entry.tasbihPoints ?? 0)}
+                              </td>
+                              <td
+                                className={`py-3.5 px-3 tabular-nums font-bold ${activeColClass('total')}`}
+                              >
+                                {entry.totalPoints}
+                              </td>
+                              <td
+                                className={`py-3.5 px-3 tabular-nums whitespace-nowrap ${activeColClass('streak')}`}
+                              >
+                                <span className="inline-flex items-center gap-1 font-semibold">
+                                  <Flame className="w-3.5 h-3.5 text-[#a67c2e]" />
+                                  {entry.streak} يوم
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-3 text-xs text-[#556157] dark:text-[#a6b5ac] whitespace-nowrap">
+                                {STAGE_LABELS[entry.stage]}
+                              </td>
+                              <td className="py-3.5 px-3 whitespace-nowrap">
+                                {revealedEmails[entry.uid] ? (
+                                  <span className="text-xs text-[#556157] dark:text-[#a6b5ac]">
+                                    {revealedEmails[entry.uid]}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRevealEmail(entry.uid)}
+                                    aria-label={`عرض البريد الإلكتروني لـ ${entry.displayName}`}
+                                    className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#d6cdbc] dark:border-[#2c4037] px-2.5 py-1 text-xs font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25]"
+                                  >
+                                    <Mail className="w-3.5 h-3.5" />
+                                    <span>عرض البريد</span>
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+
+                  {/* Complete Registered Users Directory */}
+                  <section
+                    data-testid="admin-all-users"
+                    className="rounded-3xl bg-[#fffdf9] dark:bg-[#16211c] border border-[#e6dfd1] dark:border-[#25352e] overflow-hidden"
+                  >
+                    <div className="px-5 py-4 sm:px-6 border-b border-[#efe9dc] dark:border-[#223029] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="h-9 w-9 rounded-xl bg-[#eef6f1] dark:bg-[#192f24] flex items-center justify-center text-[#1b4332] dark:text-[#52b788] shrink-0">
+                          <Users className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h2 className="text-base sm:text-lg font-bold text-[#1c241e] dark:text-[#ece8df]">
+                            جميع المستخدمين المسجلين ({allEntries.length})
+                          </h2>
+                          <p className="text-xs text-[#556157] dark:text-[#a6b5ac]">
+                            عرض كامل لجميع الحسابات في Firestore مع نقاط رجب + شعبان، ورمضان،
+                            والإجمالي
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-[#6d786f] dark:text-[#8fa096] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="search"
+                            value={userSearch}
+                            onChange={(e) => setUserSearch(e.target.value)}
+                            aria-label="البحث في جميع المستخدمين"
+                            placeholder="ابحث باسم المستخدم..."
+                            className="w-full sm:w-60 min-h-[42px] rounded-xl bg-[#f7f4ed] dark:bg-[#0f1714] border border-[#e0d8c8] dark:border-[#25352e] pr-9 pl-3 text-xs sm:text-sm text-[#1c241e] dark:text-[#ece8df] focus:outline-none focus:ring-2 focus:ring-[#1b4332]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            exportEntriesToCsv(sortedAllUsers, `muslim-all-users-${category}.csv`)
+                          }
+                          className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] px-3.5 py-2 text-xs sm:text-sm font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25] whitespace-nowrap"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>تصدير الكل CSV</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {filteredAllUsers.length === 0 ? (
+                      <div className="p-8 text-center space-y-3">
+                        <p className="text-sm text-[#556157] dark:text-[#a6b5ac]">
+                          لا يوجد مستخدم يطابق عبارة البحث الحالية.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setUserSearch('')}
+                          className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-[#d6cdbc] dark:border-[#2c4037] px-4 py-1.5 text-xs font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25]"
+                        >
+                          مسح البحث
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-right border-collapse">
+                          <thead>
+                            <tr className="border-b border-[#efe9dc] dark:border-[#223029] text-xs text-[#556157] dark:text-[#a6b5ac] bg-[#f7f4ed]/70 dark:bg-[#0f1714]/60">
+                              <th className="py-3.5 px-3 font-semibold whitespace-nowrap">#</th>
+                              <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
+                                المستخدم
+                              </th>
+                              <th
+                                className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('rajab_shaban')}`}
+                              >
+                                رجب + شعبان
+                              </th>
+                              <th
+                                className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('ramadan')}`}
+                              >
+                                رمضان
+                              </th>
+                              <th
+                                className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('total')}`}
+                              >
+                                الإجمالي
+                              </th>
+                              <th
+                                className={`py-3.5 px-3 font-semibold whitespace-nowrap ${activeColClass('streak')}`}
+                              >
+                                الانتظام
+                              </th>
+                              <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
+                                المرحلة
+                              </th>
+                              <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
+                                آخر نشاط
+                              </th>
+                              <th className="py-3.5 px-3 font-semibold whitespace-nowrap">
+                                التواصل
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#efe9dc] dark:divide-[#223029] text-sm">
+                            {filteredAllUsers.map((entry, idx) => (
+                              <tr
+                                key={entry.uid}
+                                className="hover:bg-[#f7f4ed]/60 dark:hover:bg-[#1b2922]/60 transition-colors"
+                              >
+                                <td className="py-3 px-3 tabular-nums font-semibold text-[#556157] dark:text-[#a6b5ac]">
+                                  #{rankByUid.get(entry.uid) ?? idx + 1}
+                                </td>
+                                <td className="py-3 px-3 font-semibold text-[#1c241e] dark:text-[#ece8df] whitespace-nowrap">
+                                  {entry.displayName}
+                                </td>
+                                <td
+                                  className={`py-3 px-3 tabular-nums font-semibold ${activeColClass('rajab_shaban')}`}
+                                >
+                                  {entry.rajabShabanPoints ?? 0}
+                                </td>
+                                <td
+                                  className={`py-3 px-3 tabular-nums font-semibold ${activeColClass('ramadan')}`}
+                                >
+                                  {entry.ramadanPoints ?? 0}
+                                </td>
+                                <td
+                                  className={`py-3 px-3 tabular-nums font-bold ${activeColClass('total')}`}
+                                >
+                                  {entry.totalPoints}
+                                </td>
+                                <td
+                                  className={`py-3 px-3 tabular-nums whitespace-nowrap ${activeColClass('streak')}`}
+                                >
+                                  <span className="inline-flex items-center gap-1 font-semibold">
+                                    <Flame className="w-3.5 h-3.5 text-[#a67c2e]" />
+                                    {entry.streak} يوم
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3 text-xs text-[#556157] dark:text-[#a6b5ac] whitespace-nowrap">
+                                  {STAGE_LABELS[entry.stage]}
+                                </td>
+                                <td className="py-3 px-3 text-xs tabular-nums text-[#556157] dark:text-[#a6b5ac] whitespace-nowrap">
+                                  {entry.lastActiveDate || '—'}
+                                </td>
+                                <td className="py-3 px-3 whitespace-nowrap">
+                                  {revealedEmails[entry.uid] ? (
+                                    <span className="text-xs text-[#556157] dark:text-[#a6b5ac]">
+                                      {revealedEmails[entry.uid]}
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRevealEmail(entry.uid)}
+                                      aria-label={`عرض البريد الإلكتروني للمستخدم ${entry.displayName}`}
+                                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#d6cdbc] dark:border-[#2c4037] px-2.5 py-1 text-xs font-medium hover:bg-[#efe9dc] dark:hover:bg-[#1d2c25]"
+                                    >
+                                      <Mail className="w-3.5 h-3.5" />
+                                      <span>عرض البريد</span>
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
                 </div>
               )}
             </>
